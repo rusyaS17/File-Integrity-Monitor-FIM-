@@ -16,9 +16,10 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>17</maven.compiler.release>
-        <junit.version>5.11.4</junit.version>
-        <sqlite-jdbc.version>3.49.1.0</sqlite-jdbc.version>
+        <junit.version>5.14.2</junit.version>
+        <sqlite-jdbc.version>3.54.1.0</sqlite-jdbc.version>
         <javafx.version>21.0.13</javafx.version>
+        <jackson.version>2.18.12</jackson.version>
     </properties>
 
     <dependencies>
@@ -38,6 +39,12 @@
             <groupId>org.openjfx</groupId>
             <artifactId>javafx-fxml</artifactId>
             <version>${javafx.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
         </dependency>
 
         <!-- JUnit 5 testing -->

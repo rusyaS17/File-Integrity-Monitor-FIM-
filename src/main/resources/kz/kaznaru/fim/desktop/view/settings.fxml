@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.layout.GridPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.VBox?>
+
+<VBox spacing="18.0" styleClass="screen-content"
+      xmlns="http://javafx.com/javafx/21" xmlns:fx="http://javafx.com/fxml/1"
+      fx:controller="kz.kaznaru.fim.desktop.controller.SettingsController">
+    <padding><Insets top="36.0" right="40.0" bottom="40.0" left="40.0"/></padding>
+    <children>
+        <Label text="SYSTEM CONFIGURATION" styleClass="page-eyebrow"/>
+        <Label text="Settings" styleClass="page-title"/>
+        <HBox alignment="CENTER_LEFT" spacing="12.0">
+            <Label text="Current application paths and runtime status. Settings are read-only."
+                   wrapText="true" styleClass="page-subtitle" HBox.hgrow="ALWAYS"/>
+            <Button text="Refresh" onAction="#refresh"
+                    styleClass="action-button, secondary-action"/>
+        </HBox>
+        <GridPane hgap="16.0" vgap="16.0" VBox.vgrow="ALWAYS">
+            <padding><Insets top="8.0"/></padding>
+            <VBox spacing="14.0" styleClass="dashboard-panel settings-panel"
+                  GridPane.columnIndex="0" GridPane.rowIndex="0">
+                <Label text="Storage &amp; Directories" styleClass="panel-title"/>
+                <VBox spacing="5.0"><Label text="MONITORED DIRECTORY" styleClass="settings-label"/><Label fx:id="monitoredDirectoryValue" wrapText="true" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="BASELINE PATH" styleClass="settings-label"/><Label fx:id="baselinePathValue" wrapText="true" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="BACKUP PATH" styleClass="settings-label"/><Label fx:id="backupPathValue" wrapText="true" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="SQLITE DATABASE" styleClass="settings-label"/><Label fx:id="databasePathValue" wrapText="true" styleClass="settings-value"/></VBox>
+            </VBox>
+            <VBox spacing="14.0" styleClass="dashboard-panel settings-panel"
+                  GridPane.columnIndex="1" GridPane.rowIndex="0">
+                <Label text="Application &amp; API" styleClass="panel-title"/>
+                <VBox spacing="5.0"><Label text="REST API ADDRESS" styleClass="settings-label"/><Label fx:id="apiAddressValue" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="REST API PORT" styleClass="settings-label"/><Label fx:id="apiPortValue" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="JAVA VERSION" styleClass="settings-label"/><Label fx:id="javaVersionValue" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="APPLICATION VERSION" styleClass="settings-label"/><Label fx:id="applicationVersionValue" styleClass="settings-value"/></VBox>
+            </VBox>
+            <VBox spacing="14.0" styleClass="dashboard-panel settings-panel"
+                  GridPane.columnIndex="0" GridPane.rowIndex="1">
+                <Label text="Runtime Status" styleClass="panel-title"/>
+                <VBox spacing="5.0"><Label text="MONITORING STATUS" styleClass="settings-label"/><Label fx:id="monitoringStatusValue" styleClass="settings-value"/></VBox>
+                <VBox spacing="5.0"><Label text="BASELINE STATUS" styleClass="settings-label"/><Label fx:id="baselineStatusValue" styleClass="settings-value"/><Label fx:id="baselineDetailValue" wrapText="true" styleClass="panel-subtitle"/></VBox>
+            </VBox>
+        </GridPane>
+    </children>
+</VBox>

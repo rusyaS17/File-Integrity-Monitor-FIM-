@@ -211,6 +211,94 @@ class Phase1Test {
     }
 
     @Test
+    void reportsNoBaselineOnlyWhenBothPrimaryAndBackupAreAbsent() throws Exception {
+        Path baselineFile = temporaryDirectory.resolve("baseline.txt");
+        BaselineManager manager = new BaselineManager();
+
+        assertFalse(manager.loadBaselineIfPresent(baselineFile, temporaryDirectory));
+
+        Files.writeString(
+                baselineFile.resolveSibling("baseline.txt.bak"), "invalid backup");
+        IOException exception = assertThrows(IOException.class,
+                () -> manager.loadBaselineIfPresent(baselineFile, temporaryDirectory));
+        assertTrue(exception.getMessage().contains("Could not recover baseline from backup"));
+    }
+
+    @Test
+    void usesValidPrimaryWithoutTryingToRecoverFromCorruptBackup() throws Exception {
+        Path monitored = Files.createDirectory(temporaryDirectory.resolve("monitored"));
+        Path monitoredFile = monitored.resolve("sample.txt");
+        Files.writeString(monitoredFile, "trusted primary");
+        Path baselineFile = temporaryDirectory.resolve("baseline.txt");
+        BaselineManager writer = new BaselineManager();
+        writer.createBaseline(monitored);
+        writer.saveBaselineToFile(baselineFile);
+        Path backupFile = baselineFile.resolveSibling("baseline.txt.bak");
+        Files.writeString(backupFile, "damaged backup");
+        byte[] primaryBefore = Files.readAllBytes(baselineFile);
+
+        BaselineManager loaded = new BaselineManager();
+        assertTrue(loaded.loadBaselineIfPresent(baselineFile, monitored));
+
+        assertEquals(writer.getBaselineEntries(), loaded.getBaselineEntries());
+        assertFalse(loaded.wasRecoveredFromBackup());
+        assertArrayEquals(primaryBefore, Files.readAllBytes(baselineFile));
+        assertEquals("damaged backup", Files.readString(backupFile));
+    }
+
+    @Test
+    void rejectsDamagedPrimaryAndBackupWithoutChangingEitherFile() throws Exception {
+        Path monitored = Files.createDirectory(temporaryDirectory.resolve("monitored"));
+        Path baselineFile = temporaryDirectory.resolve("baseline.txt");
+        Path backupFile = baselineFile.resolveSibling("baseline.txt.bak");
+        byte[] damagedPrimary = "damaged primary".getBytes(StandardCharsets.UTF_8);
+        byte[] damagedBackup = "damaged backup".getBytes(StandardCharsets.UTF_8);
+        Files.write(baselineFile, damagedPrimary);
+        Files.write(backupFile, damagedBackup);
+
+        IOException exception = assertThrows(IOException.class,
+                () -> new BaselineManager().loadBaselineIfPresent(baselineFile, monitored));
+
+        assertTrue(exception.getMessage().contains(backupFile.toString()));
+        assertArrayEquals(damagedPrimary, Files.readAllBytes(baselineFile));
+        assertArrayEquals(damagedBackup, Files.readAllBytes(backupFile));
+    }
+
+    @Test
+    void failedBackupRestorePreservesBackupAndExistingInMemoryBaseline() throws Exception {
+        Path monitored = Files.createDirectory(temporaryDirectory.resolve("monitored"));
+        Path monitoredFile = monitored.resolve("sample.txt");
+        Files.writeString(monitoredFile, "trusted");
+        Path baselineFile = temporaryDirectory.resolve("baseline.txt");
+        BaselineManager trustedManager = new BaselineManager();
+        trustedManager.createBaseline(monitored);
+        trustedManager.saveBaselineToFile(baselineFile);
+        Path backupFile = baselineFile.resolveSibling("baseline.txt.bak");
+        Files.copy(baselineFile, backupFile);
+        byte[] backupBefore = Files.readAllBytes(backupFile);
+
+        Files.delete(baselineFile);
+        Path blockedTarget = Files.createDirectory(baselineFile);
+        Path marker = Files.writeString(blockedTarget.resolve("keep.txt"), "preserve");
+        BaselineManager managerWithExistingState = new BaselineManager();
+        Path otherRoot = Files.createDirectory(temporaryDirectory.resolve("other"));
+        Files.writeString(otherRoot.resolve("other.txt"), "existing in-memory state");
+        managerWithExistingState.createBaseline(otherRoot);
+        Map<String, String> activeEntries = managerWithExistingState.getBaselineEntries();
+
+        IOException exception = assertThrows(IOException.class,
+                () -> managerWithExistingState.loadBaselineIfPresent(baselineFile, monitored));
+
+        assertTrue(exception.getMessage().contains("Could not recover baseline from backup"));
+        assertEquals(activeEntries, managerWithExistingState.getBaselineEntries());
+        assertFalse(managerWithExistingState.wasRecoveredFromBackup());
+        assertTrue(Files.isDirectory(blockedTarget));
+        assertEquals("preserve", Files.readString(marker));
+        assertArrayEquals(backupBefore, Files.readAllBytes(backupFile));
+        assertNoTemporaryFiles();
+    }
+
+    @Test
     void atomicSaveLeavesNoTemporaryFileAndCreatesBackup() throws Exception {
         Path monitored = Files.createDirectory(temporaryDirectory.resolve("monitored"));
         Files.writeString(monitored.resolve("sample.txt"), "before");

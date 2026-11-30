@@ -228,11 +228,18 @@ class BaselineFileTransactionTest {
 
         assertTrue(result.committed());
         assertEquals(1, result.cleanupWarnings().size());
-        assertTrue(Files.exists(result.cleanupWarnings().get(0).path()));
-        assertArrayEquals(oldPrimary, Files.readAllBytes(backup));
-        BaselineManager loaded = new BaselineManager();
-        loaded.loadBaselineFromFile(primary, monitored);
-        assertEquals(snapshot.entries(), loaded.getBaselineEntries());
+        Path intentionallyRetainedArtifact = result.cleanupWarnings().get(0).path();
+        try {
+            assertTrue(Files.exists(intentionallyRetainedArtifact));
+            assertArrayEquals(oldPrimary, Files.readAllBytes(backup));
+            BaselineManager loaded = new BaselineManager();
+            loaded.loadBaselineFromFile(primary, monitored);
+            assertEquals(snapshot.entries(), loaded.getBaselineEntries());
+        } finally {
+            // This test deliberately injects a cleanup failure. Remove its retained artifact
+            // ourselves so JUnit does not race Windows filesystem scanners during @TempDir cleanup.
+            Files.deleteIfExists(intentionallyRetainedArtifact);
+        }
     }
 
     @Test
@@ -580,6 +587,8 @@ class BaselineFileTransactionTest {
         } finally {
             operations.releaseFirstMove.countDown();
             executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "Baseline transaction workers must stop before TempDir cleanup");
         }
     }
 

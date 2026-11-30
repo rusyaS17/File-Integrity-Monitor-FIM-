@@ -41,7 +41,7 @@ public final class BaselineRuntimeCoordinator {
         lock.lock();
         try {
             if (state != MaintenanceState.OPEN) {
-                throw new IllegalStateException(
+                throw new OperationRejectedException(
                         "Baseline operations are unavailable while state is " + state);
             }
             activeOperations = Math.incrementExact(activeOperations);
@@ -64,6 +64,17 @@ public final class BaselineRuntimeCoordinator {
         lock.lock();
         try {
             return activeOperations;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns the current snapshot only to the holder of the active maintenance token. */
+    public BaselineSnapshot snapshotForMaintenance(MaintenanceToken token) {
+        lock.lock();
+        try {
+            validateActiveToken(token);
+            return activeSnapshot.get();
         } finally {
             lock.unlock();
         }
@@ -306,6 +317,13 @@ public final class BaselineRuntimeCoordinator {
         QUIESCING,
         MAINTENANCE,
         RECOVERY_REQUIRED
+    }
+
+    public static final class OperationRejectedException extends IllegalStateException {
+
+        private OperationRejectedException(String message) {
+            super(message);
+        }
     }
 
     public static final class OperationLease implements AutoCloseable {

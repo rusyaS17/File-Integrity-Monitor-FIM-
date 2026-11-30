@@ -1,6 +1,7 @@
 package kz.kaznaru.fim.application;
 
 import kz.kaznaru.fim.core.BaselineManager;
+import kz.kaznaru.fim.core.BaselineSnapshot;
 import kz.kaznaru.fim.core.DirectoryScanner;
 import kz.kaznaru.fim.core.FileWatchEvent;
 import kz.kaznaru.fim.core.HashCalculator;
@@ -8,6 +9,7 @@ import kz.kaznaru.fim.database.DatabaseManager;
 import kz.kaznaru.fim.database.EventRepository;
 import kz.kaznaru.fim.database.FileEventRecord;
 import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -66,14 +68,14 @@ class MonitoringServiceTest {
             service.start();
 
             Files.writeString(trackedFile, "modified");
-            awaitEvent(trackedFile, FileStatus.MODIFIED);
+            awaitEvent(trackedFile, EventType.MODIFIED);
 
             Path createdFile = root.resolve("created.txt");
             Files.writeString(createdFile, "new");
-            awaitEvent(createdFile, FileStatus.NEW);
+            awaitEvent(createdFile, EventType.NEW);
 
             Files.delete(createdFile);
-            awaitEvent(createdFile, FileStatus.DELETED);
+            awaitEvent(createdFile, EventType.DELETED);
 
             assertTrue(service.isRunning());
             assertNull(service.lastFailure());
@@ -101,7 +103,7 @@ class MonitoringServiceTest {
             awaitCondition(() -> {
                 created[0] = eventRepository.findByPath(
                                 root.toString(), key(nestedFile)).stream()
-                        .filter(event -> event.eventType() == FileStatus.NEW
+                        .filter(event -> event.eventType() == EventType.NEW
                                 && firstVersionHash.equals(event.newHash()))
                         .findFirst()
                         .orElse(null);
@@ -125,10 +127,57 @@ class MonitoringServiceTest {
     }
 
     @Test
+    void newUnbaselinedFileThenChangeProducesOneNewAndOneModifiedEvent() throws Exception {
+        EventProcessor processor = eventProcessor(Map.of());
+        processor.reconcile();
+        Path file = root.resolve("live-test.txt");
+
+        try (MonitoringService service = service(
+                processor, Duration.ofMillis(60), Duration.ofSeconds(5))) {
+            service.start();
+            Files.writeString(file, "first contents");
+            awaitEvent(file, EventType.NEW);
+
+            Files.writeString(file, "changed contents");
+            awaitEvent(file, EventType.MODIFIED);
+
+            processor.process(new FileWatchEvent(file, FileWatchEvent.Kind.CREATE, null));
+            processor.process(new FileWatchEvent(file, FileWatchEvent.Kind.MODIFY, null));
+            processor.process(new FileWatchEvent(file, FileWatchEvent.Kind.MODIFY, null));
+            processor.reconcile();
+
+            List<FileEventRecord> events = eventRepository.findByPath(
+                    root.toString(), key(file));
+            assertEquals(List.of(EventType.NEW, EventType.MODIFIED),
+                    events.stream().map(FileEventRecord::eventType).toList());
+            assertEquals(FileStatus.NEW, processorStatus(file),
+                    "File status must remain baseline-relative for an unbaselined file");
+        }
+    }
+
+    @Test
+    void deletedFileThatReappearsStartsANewFileLifecycle() throws Exception {
+        EventProcessor processor = eventProcessor(Map.of());
+        Path file = root.resolve("recreated.txt");
+        Files.writeString(file, "first");
+        processor.reconcile();
+
+        Files.delete(file);
+        processor.reconcile();
+        Files.writeString(file, "again");
+        processor.reconcile();
+
+        assertEquals(List.of(EventType.NEW, EventType.DELETED, EventType.NEW),
+                eventRepository.findByPath(root.toString(), key(file)).stream()
+                        .map(FileEventRecord::eventType).toList());
+    }
+
+    @Test
     void startIsIdempotentAndOnlyOneServiceCanMonitorARoot() throws Exception {
         EventProcessor processor = eventProcessor(Map.of());
         MonitoringService first = service(processor, Duration.ZERO, Duration.ofSeconds(5));
-        MonitoringService duplicate = service(processor, Duration.ZERO, Duration.ofSeconds(5));
+        MonitoringService duplicate = new MonitoringService(
+                root, processor, Duration.ZERO, Duration.ofSeconds(5), failure -> { });
 
         try (first; duplicate) {
             first.start();
@@ -147,6 +196,32 @@ class MonitoringServiceTest {
     }
 
     @Test
+    void failedStartIsReportedAndSuccessfulRestartClearsTheFailure() throws Exception {
+        Path missingRoot = root.resolve("missing-root");
+        MonitoringService service = new MonitoringService(
+                missingRoot,
+                eventProcessor(Map.of()),
+                Duration.ZERO,
+                Duration.ofSeconds(5),
+                failure -> { });
+        AtomicReference<Throwable> observedFailure = new AtomicReference<>();
+        service.addErrorListener(observedFailure::set);
+
+        IOException failure = assertThrows(IOException.class, service::start);
+
+        assertSame(failure, service.lastFailure());
+        assertSame(failure, observedFailure.get());
+        assertFalse(service.isRunning());
+
+        Files.createDirectory(missingRoot);
+        try (service) {
+            service.start();
+            assertNull(service.lastFailure());
+            assertTrue(service.isRunning());
+        }
+    }
+
+    @Test
     void overflowTriggersFullReconciliationAndPersistsTheChangedFile() throws Exception {
         Path file = root.resolve("tracked.txt");
         Files.writeString(file, "trusted");
@@ -158,7 +233,36 @@ class MonitoringServiceTest {
         processor.process(new FileWatchEvent(root, FileWatchEvent.Kind.OVERFLOW,
                 "synthetic overflow for test"));
 
-        awaitEvent(file, FileStatus.MODIFIED);
+        awaitEvent(file, EventType.MODIFIED);
+    }
+
+    @Test
+    void eventProcessorUsesTheCurrentlyPublishedBaselineSnapshot() throws Exception {
+        Path trackedFile = root.resolve("tracked.txt");
+        Files.writeString(trackedFile, "trusted");
+        BaselineRuntimeCoordinator coordinator = new BaselineRuntimeCoordinator(
+                new BaselineSnapshot(root, Map.of()));
+        EventProcessor processor = new EventProcessor(
+                root, coordinator, new DirectoryScanner(), persistenceService);
+
+        processor.reconcile();
+        awaitEvent(trackedFile, EventType.NEW);
+
+        BaselineRuntimeCoordinator.MaintenanceToken token =
+                coordinator.beginMaintenance(Duration.ofSeconds(1));
+        coordinator.publishSnapshot(token, new BaselineSnapshot(
+                root, Map.of(key(trackedFile), hash(trackedFile))));
+        coordinator.completeMaintenance(token);
+
+        processor.reconcile();
+
+        awaitCondition(() -> processorStatus(trackedFile) == FileStatus.SAFE,
+                Duration.ofSeconds(3));
+        assertEquals(FileStatus.SAFE,
+                processorStatus(trackedFile));
+        assertEquals(List.of(EventType.NEW), eventRepository.findByPath(
+                root.toString(), key(trackedFile)).stream()
+                .map(FileEventRecord::eventType).toList());
     }
 
     @Test
@@ -186,7 +290,7 @@ class MonitoringServiceTest {
                 countingProcessor, Duration.ofMillis(50), Duration.ofMillis(100))) {
             service.start();
             assertTrue(reconciled.await(3, TimeUnit.SECONDS));
-            awaitEvent(file, FileStatus.MODIFIED);
+            awaitEvent(file, EventType.NEW);
             assertTrue(reconcileCount.get() >= 1);
         }
     }
@@ -197,7 +301,7 @@ class MonitoringServiceTest {
         processor.process(new FileWatchEvent(root.resolve("unreadable"),
                 FileWatchEvent.Kind.ERROR, "watch registration failed"));
 
-        awaitEvent(root.resolve("unreadable"), FileStatus.ERROR);
+        awaitEvent(root.resolve("unreadable"), EventType.ERROR);
     }
 
     @Test
@@ -243,7 +347,7 @@ class MonitoringServiceTest {
                 failure -> fail("Unexpected monitoring failure: " + failure));
     }
 
-    private FileEventRecord awaitEvent(Path path, FileStatus status) throws Exception {
+    private FileEventRecord awaitEvent(Path path, EventType status) throws Exception {
         FileEventRecord[] found = new FileEventRecord[1];
         awaitCondition(() -> {
             found[0] = eventRepository.findByPath(root.toString(), key(path)).stream()
@@ -253,6 +357,13 @@ class MonitoringServiceTest {
             return found[0] != null;
         }, Duration.ofSeconds(3));
         return found[0];
+    }
+
+    private FileStatus processorStatus(Path path) throws Exception {
+        return new kz.kaznaru.fim.database.FileRepository(databaseManager)
+                .findByPath(root.toString(), key(path))
+                .orElseThrow()
+                .status();
     }
 
     private void awaitCondition(CheckedBooleanSupplier condition, Duration timeout) throws Exception {

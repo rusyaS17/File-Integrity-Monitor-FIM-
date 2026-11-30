@@ -9,6 +9,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -44,7 +45,7 @@ public class BaselineManager {
     }
 
     /** Calculates and stores the current hashes of all regular files in a folder. */
-    public void createBaseline(Path directory) throws IOException {
+    public synchronized void createBaseline(Path directory) throws IOException {
         if (!Files.isDirectory(directory)) {
             throw new IOException("Monitored folder does not exist: " + directory);
         }
@@ -85,7 +86,7 @@ public class BaselineManager {
     }
 
     /** Saves paths and hashes atomically, retaining a backup of the previous baseline. */
-    public void saveBaselineToFile(Path baselineFile) throws IOException {
+    public synchronized void saveBaselineToFile(Path baselineFile) throws IOException {
         Path parent = baselineFile.toAbsolutePath().getParent();
         if (parent != null) {
             Files.createDirectories(parent);
@@ -114,7 +115,7 @@ public class BaselineManager {
     }
 
     /** Loads previously saved paths and hashes after the application is restarted. */
-    public void loadBaselineFromFile(Path baselineFile) throws IOException {
+    public synchronized void loadBaselineFromFile(Path baselineFile) throws IOException {
         if (baselineRoot == null) {
             Path parent = baselineFile.toAbsolutePath().normalize().getParent();
             baselineRoot = parent == null ? Path.of("").toAbsolutePath().normalize() : parent;
@@ -123,39 +124,51 @@ public class BaselineManager {
     }
 
     /** Loads a baseline using an explicit monitored root. */
-    public void loadBaselineFromFile(Path baselineFile, Path monitoredRoot) throws IOException {
+    public synchronized void loadBaselineFromFile(Path baselineFile, Path monitoredRoot)
+            throws IOException {
         Path absoluteBaseline = baselineFile.toAbsolutePath().normalize();
-        baselineRoot = monitoredRoot.toAbsolutePath().normalize();
-        recoveredFromBackup = false;
+        Path normalizedMonitoredRoot = monitoredRoot.toAbsolutePath().normalize();
 
         IOException primaryFailure = null;
         if (Files.isRegularFile(absoluteBaseline)) {
             try {
-                Map<String, String> loaded = parseBaseline(absoluteBaseline, baselineRoot);
+                Map<String, String> loaded = parseBaseline(
+                        absoluteBaseline, normalizedMonitoredRoot);
                 baseline.clear();
                 baseline.putAll(loaded);
+                baselineRoot = normalizedMonitoredRoot;
+                recoveredFromBackup = false;
                 return;
             } catch (IOException exception) {
                 primaryFailure = exception;
             }
+        } else if (Files.exists(absoluteBaseline, LinkOption.NOFOLLOW_LINKS)) {
+            primaryFailure = new IOException(
+                    "Primary baseline is not a regular file: " + absoluteBaseline);
         } else {
             primaryFailure = new IOException("Baseline file not found: " + absoluteBaseline
                     + ". Run the program with the init command first.");
         }
 
         Path backupFile = getBackupFile(absoluteBaseline);
-        if (Files.isRegularFile(backupFile)) {
+        if (Files.exists(backupFile, LinkOption.NOFOLLOW_LINKS)) {
             try {
-                Map<String, String> recovered = parseBaseline(backupFile, baselineRoot);
+                if (!Files.isRegularFile(backupFile)) {
+                    throw new IOException(
+                            "Baseline backup is not a regular file: " + backupFile);
+                }
+                Map<String, String> recovered = parseBaseline(
+                        backupFile, normalizedMonitoredRoot);
+                restoreBackupSafely(backupFile, absoluteBaseline);
                 baseline.clear();
                 baseline.putAll(recovered);
-                restoreBackupSafely(backupFile, absoluteBaseline);
+                baselineRoot = normalizedMonitoredRoot;
                 recoveredFromBackup = true;
                 return;
             } catch (IOException | RuntimeException backupFailure) {
                 IOException recoveryFailure = new IOException(
-                        "Primary baseline is invalid and the backup could not be recovered: "
-                                + primaryFailure.getMessage(),
+                        "Could not recover baseline from backup " + backupFile
+                                + ". Primary baseline issue: " + primaryFailure.getMessage(),
                         backupFailure);
                 throw recoveryFailure;
             }
@@ -164,7 +177,42 @@ public class BaselineManager {
         throw primaryFailure;
     }
 
-    public boolean wasRecoveredFromBackup() {
+    /** Publishes a fully prepared snapshot after its disk transaction has committed. */
+    public synchronized void activateSnapshot(BaselineSnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        if (baselineRoot != null && !baselineRoot.equals(snapshot.monitoredRoot())) {
+            throw new IllegalArgumentException(
+                    "Snapshot monitored root does not match the baseline manager root");
+        }
+        baseline.clear();
+        baseline.putAll(snapshot.entries());
+        baselineRoot = snapshot.monitoredRoot();
+        recoveredFromBackup = false;
+    }
+
+    /**
+     * Loads a baseline if either the primary file or its backup exists.
+     *
+     * @return {@code true} when a primary or backup artifact was found and loaded;
+     *         {@code false} only when neither artifact exists
+     */
+    public boolean loadBaselineIfPresent(Path baselineFile, Path monitoredRoot)
+            throws IOException {
+        Objects.requireNonNull(baselineFile, "baselineFile");
+        Objects.requireNonNull(monitoredRoot, "monitoredRoot");
+
+        Path absoluteBaseline = baselineFile.toAbsolutePath().normalize();
+        Path backupFile = getBackupFile(absoluteBaseline);
+        if (!Files.exists(absoluteBaseline, LinkOption.NOFOLLOW_LINKS)
+                && !Files.exists(backupFile, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+
+        loadBaselineFromFile(absoluteBaseline, monitoredRoot);
+        return true;
+    }
+
+    public synchronized boolean wasRecoveredFromBackup() {
         return recoveredFromBackup;
     }
 
@@ -232,7 +280,7 @@ public class BaselineManager {
         return loaded;
     }
 
-    public Map<String, String> getBaselineEntries() {
+    public synchronized Map<String, String> getBaselineEntries() {
         return Map.copyOf(baseline);
     }
 

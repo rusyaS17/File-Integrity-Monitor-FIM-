@@ -9,7 +9,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
-import java.util.Optional;
 
 /** Combines bounded repository queries into an immutable dashboard snapshot. */
 public final class DashboardQueryService {
@@ -53,8 +52,8 @@ public final class DashboardQueryService {
 
         String root = monitorRoot.toAbsolutePath().normalize().toString();
         var counts = fileRepository.getStatusCountsByRoot(root);
-        var recentEvents = eventRepository.findRecentByRoot(
-                root, recentEventLimit, 0, Optional.empty());
+        var recentEvents = eventRepository.findRecentIntegrityByRoot(
+                root, recentEventLimit);
         var activityBuckets = eventRepository.findActivityByRoot(
                 root, fromInclusive, toExclusive, bucketSize);
 

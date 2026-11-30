@@ -10,6 +10,7 @@ import kz.kaznaru.fim.desktop.navigation.DisposableScreenController;
 import kz.kaznaru.fim.desktop.viewmodel.ActivityChartMapper;
 import kz.kaznaru.fim.desktop.viewmodel.ActivityChartPoint;
 import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
@@ -28,6 +29,7 @@ import javafx.scene.shape.Circle;
 
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
@@ -90,7 +92,7 @@ public final class DashboardController implements DisposableScreenController {
     @FXML
     private TableColumn<FileEventRecord, String> eventTypeColumn;
     @FXML
-    private TableColumn<FileEventRecord, FileStatus> statusColumn;
+    private TableColumn<FileEventRecord, EventType> statusColumn;
     @FXML
     private Label recentEventsEmptyState;
     @FXML
@@ -216,7 +218,9 @@ public final class DashboardController implements DisposableScreenController {
         dashboardErrorLabel.setManaged(false);
 
         long requestGeneration = ++refreshGeneration;
-        Instant toExclusive = Instant.now();
+        Instant toExclusive = Instant.now()
+                .truncatedTo(ChronoUnit.HOURS)
+                .plus(ACTIVITY_BUCKET);
         Instant fromInclusive = toExclusive.minus(ACTIVITY_RANGE);
         activeDashboardTask = serviceContext.queryDashboardAsync(
                 fromInclusive, toExclusive, ACTIVITY_BUCKET, RECENT_EVENT_LIMIT);
@@ -269,7 +273,11 @@ public final class DashboardController implements DisposableScreenController {
                 counts.count(FileStatus.MODIFIED) + counts.count(FileStatus.ERROR)));
 
         List<ActivityChartPoint> points = ActivityChartMapper.toLocalPoints(
-                snapshot.activityBuckets(), ZoneId.systemDefault());
+                snapshot.activityBuckets(),
+                snapshot.fromInclusive(),
+                snapshot.toExclusive(),
+                ACTIVITY_BUCKET,
+                ZoneId.systemDefault());
         activitySeries.getData().setAll(points.stream()
                 .map(point -> new XYChart.Data<String, Number>(
                         point.localTimeLabel(), point.eventCount()))

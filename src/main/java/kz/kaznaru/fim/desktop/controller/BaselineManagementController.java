@@ -1,22 +1,27 @@
 package kz.kaznaru.fim.desktop.controller;
 
 import kz.kaznaru.fim.application.BackgroundTaskService;
+import kz.kaznaru.fim.application.BaselineCreationResult;
 import kz.kaznaru.fim.application.BaselineStatus;
+import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.desktop.bootstrap.DesktopServiceContext;
 import kz.kaznaru.fim.desktop.navigation.DisposableScreenController;
 import javafx.application.Platform;
 import javafx.fxml.FXML;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.VBox;
 
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 
-/** Displays read-only baseline status from the application service. */
+/** Displays baseline status and supports safe initial baseline creation. */
 public final class BaselineManagementController implements DisposableScreenController {
 
     private final DesktopServiceContext serviceContext;
@@ -27,6 +32,8 @@ public final class BaselineManagementController implements DisposableScreenContr
     private Label baselinePathValue;
     @FXML
     private Label backupStatusValue;
+    @FXML
+    private Label backupPathValue;
     @FXML
     private Label protectedFilesValue;
     @FXML
@@ -42,11 +49,21 @@ public final class BaselineManagementController implements DisposableScreenContr
     @FXML
     private Button refreshButton;
     @FXML
+    private Button createBaselineButton;
+    @FXML
+    private Label baselineExistsInfo;
+    @FXML
+    private Label creationInfo;
+    @FXML
     private VBox statusDetails;
 
     private BackgroundTaskService.TaskHandle<BaselineStatus> activeTask;
+    private BackgroundTaskService.TaskHandle<BaselineCreationResult> activeCreationTask;
     private long queryGeneration;
+    private long creationGeneration;
     private boolean hasLoadedStatus;
+    private boolean creationAllowed;
+    private boolean creating;
     private volatile boolean disposed;
 
     public BaselineManagementController(DesktopServiceContext serviceContext) {
@@ -55,12 +72,16 @@ public final class BaselineManagementController implements DisposableScreenContr
 
     @FXML
     private void initialize() {
+        createBaselineButton.setTooltip(new Tooltip(
+                "Create Initial Baseline is available only when neither the primary baseline "
+                        + "nor its backup exists. Existing baseline files are protected "
+                        + "from overwrite."));
         refreshStatus();
     }
 
     @FXML
     private void refreshStatus() {
-        if (disposed) {
+        if (disposed || creating) {
             return;
         }
 
@@ -72,10 +93,55 @@ public final class BaselineManagementController implements DisposableScreenContr
         setLoading(true);
         errorLabel.setVisible(false);
         errorLabel.setManaged(false);
+        creationInfo.setVisible(false);
+        creationInfo.setManaged(false);
         activeTask = serviceContext.backgroundTaskService()
                 .submit(serviceContext::baselineStatus);
         activeTask.completion().whenComplete((status, failure) ->
                 runOnFxThread(() -> finishStatusQuery(generation, status, failure)));
+    }
+
+    @FXML
+    private void createInitialBaseline() {
+        if (disposed || creating) {
+            return;
+        }
+        if (!creationAllowed) {
+            showErrorMessage("A baseline or backup already exists. Refresh the status and "
+                    + "resolve the existing baseline before creating another.");
+            return;
+        }
+
+        Path monitoredDirectory = serviceContext.configuration().monitoredDirectory();
+        Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION);
+        confirmation.setTitle("Create Initial Baseline");
+        confirmation.setHeaderText("Create a trusted baseline?");
+        confirmation.setContentText(
+                "SHA-256 hashes will be recorded for files under:\n\n"
+                        + monitoredDirectory.toAbsolutePath().normalize()
+                        + "\n\nThis action is available only when neither the primary "
+                        + "baseline nor its backup exists.");
+        confirmation.getDialogPane().getStyleClass().add("confirmation-dialog");
+        var stylesheet = BaselineManagementController.class.getResource(
+                "/kz/kaznaru/fim/desktop/css/fim-sentinel.css");
+        if (stylesheet != null) {
+            confirmation.getDialogPane().getStylesheets().add(stylesheet.toExternalForm());
+        }
+        if (confirmation.showAndWait().filter(ButtonType.OK::equals).isEmpty()) {
+            return;
+        }
+
+        creating = true;
+        creationAllowed = false;
+        long generation = ++creationGeneration;
+        setLoading(true);
+        errorLabel.setVisible(false);
+        errorLabel.setManaged(false);
+        creationInfo.setVisible(false);
+        creationInfo.setManaged(false);
+        activeCreationTask = serviceContext.createInitialBaselineAsync();
+        activeCreationTask.completion().whenComplete((result, failure) ->
+                runOnFxThread(() -> finishBaselineCreation(generation, result, failure)));
     }
 
     @Override
@@ -89,6 +155,8 @@ public final class BaselineManagementController implements DisposableScreenContr
             activeTask.cancel();
         }
         activeTask = null;
+        creationGeneration++;
+        activeCreationTask = null;
     }
 
     private void finishStatusQuery(
@@ -102,12 +170,41 @@ public final class BaselineManagementController implements DisposableScreenContr
         setLoading(false);
 
         if (failure != null) {
-            showError(failure);
+            showError("Could not retrieve baseline status: ", failure);
             return;
         }
 
         render(status);
         hasLoadedStatus = true;
+    }
+
+    private void finishBaselineCreation(
+            long generation,
+            BaselineCreationResult result,
+            Throwable failure) {
+        if (disposed || generation != creationGeneration) {
+            return;
+        }
+        activeCreationTask = null;
+        creating = false;
+        setLoading(false);
+
+        if (failure != null) {
+            showError("Could not create baseline: ", failure);
+            errorLabel.setText(errorLabel.getText() + " Refresh status before retrying.");
+            return;
+        }
+
+        render(result.status());
+        hasLoadedStatus = true;
+        if (result.cleanupWarnings().isEmpty()) {
+            creationInfo.setText("Baseline created successfully.");
+        } else {
+            creationInfo.setText("Baseline created, but cleanup needs attention: "
+                    + String.join("; ", result.cleanupWarnings()));
+        }
+        creationInfo.setVisible(true);
+        creationInfo.setManaged(true);
     }
 
     private void render(BaselineStatus status) {
@@ -126,6 +223,10 @@ public final class BaselineManagementController implements DisposableScreenContr
         baselinePathValue.setText(status.baselineFile().toString());
         baselinePathValue.setTooltip(new Tooltip(status.baselineFile().toString()));
         backupStatusValue.setText(status.backupFileExists() ? "Present" : "Not present");
+        Path backupFile = status.baselineFile().resolveSibling(
+                status.baselineFile().getFileName() + BaselineManager.BACKUP_SUFFIX);
+        backupPathValue.setText(backupFile.toString());
+        backupPathValue.setTooltip(new Tooltip(backupFile.toString()));
         protectedFilesValue.setText(Integer.toString(status.entryCount()));
         monitoredDirectoryValue.setText(status.monitoredDirectory().toString());
         monitoredDirectoryValue.setTooltip(
@@ -135,10 +236,22 @@ public final class BaselineManagementController implements DisposableScreenContr
         recoveryInfo.setManaged(status.recoveredFromBackup());
         statusDetails.setVisible(true);
         statusDetails.setManaged(true);
+        creationAllowed = status.state() == BaselineStatus.State.NOT_CREATED
+                && !status.primaryFileExists()
+                && !status.backupFileExists();
+        boolean baselineArtifactExists = status.primaryFileExists()
+                || status.backupFileExists();
+        baselineExistsInfo.setVisible(baselineArtifactExists);
+        baselineExistsInfo.setManaged(baselineArtifactExists);
+        updateActionButtons();
     }
 
-    private void showError(Throwable failure) {
-        errorLabel.setText("Could not retrieve baseline status: " + describeFailure(failure));
+    private void showError(String prefix, Throwable failure) {
+        showErrorMessage(prefix + describeFailure(failure));
+    }
+
+    private void showErrorMessage(String message) {
+        errorLabel.setText(message);
         errorLabel.setVisible(true);
         errorLabel.setManaged(true);
         if (!hasLoadedStatus) {
@@ -155,12 +268,24 @@ public final class BaselineManagementController implements DisposableScreenContr
     private void setLoading(boolean loading) {
         loadingIndicator.setVisible(loading);
         loadingIndicator.setManaged(loading);
-        loadingLabel.setText(hasLoadedStatus
-                ? "Refreshing baseline status..."
-                : "Loading baseline status...");
+        loadingLabel.setText(creating
+                ? "Creating initial baseline..."
+                : hasLoadedStatus
+                        ? "Refreshing baseline status..."
+                        : "Loading baseline status...");
         loadingLabel.setVisible(loading);
         loadingLabel.setManaged(loading);
-        refreshButton.setDisable(disposed);
+        updateActionButtons(loading);
+    }
+
+    private void updateActionButtons() {
+        updateActionButtons(false);
+    }
+
+    private void updateActionButtons(boolean loading) {
+        refreshButton.setDisable(disposed || loading || creating);
+        createBaselineButton.setDisable(
+                disposed || loading || creating || !creationAllowed);
     }
 
     private void runOnFxThread(Runnable action) {

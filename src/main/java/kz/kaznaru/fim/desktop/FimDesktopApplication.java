@@ -1,5 +1,6 @@
 package kz.kaznaru.fim.desktop;
 
+import kz.kaznaru.fim.api.LocalApiServer;
 import kz.kaznaru.fim.desktop.bootstrap.DesktopServiceContext;
 import kz.kaznaru.fim.desktop.controller.MainShellController;
 import javafx.application.Application;
@@ -12,10 +13,13 @@ import java.io.IOException;
 import java.net.URL;
 import java.sql.SQLException;
 import java.util.Objects;
+import java.util.logging.Logger;
 
 /** JavaFX entry point for the FIM SENTINEL desktop application. */
 public final class FimDesktopApplication extends Application {
 
+    private static final Logger LOGGER =
+            Logger.getLogger(FimDesktopApplication.class.getName());
     private static final double INITIAL_WIDTH = 1440;
     private static final double INITIAL_HEIGHT = 900;
     private static final double MINIMUM_WIDTH = 1100;
@@ -27,12 +31,21 @@ public final class FimDesktopApplication extends Application {
 
     private DesktopServiceContext serviceContext;
     private MainShellController shellController;
+    private LocalApiServer localApiServer;
 
     @Override
     public void start(Stage primaryStage) throws IOException, SQLException {
         DesktopServiceContext initializedContext = new DesktopServiceContext();
+        LocalApiServer initializedApiServer = new LocalApiServer(
+                initializedContext.apiQueryService(),
+                initializedContext.scanJobService(),
+                initializedContext.configuration().apiPort());
         FXMLLoader loader = null;
         try {
+            initializedApiServer.start();
+            initializedContext.updateApiPort(initializedApiServer.port());
+            LOGGER.info("Local FIM API listening at http://"
+                    + initializedApiServer.address() + ":" + initializedApiServer.port());
             URL viewResource = Objects.requireNonNull(
                     FimDesktopApplication.class.getResource(MAIN_SHELL_VIEW),
                     "Desktop main shell FXML was not found: " + MAIN_SHELL_VIEW);
@@ -63,7 +76,9 @@ public final class FimDesktopApplication extends Application {
             primaryStage.show();
             serviceContext = initializedContext;
             shellController = initializedController;
+            localApiServer = initializedApiServer;
         } catch (IOException | RuntimeException exception) {
+            initializedApiServer.close();
             if (loader != null && loader.getController() instanceof MainShellController controller) {
                 controller.dispose();
             }
@@ -74,6 +89,10 @@ public final class FimDesktopApplication extends Application {
 
     @Override
     public void stop() {
+        if (localApiServer != null) {
+            localApiServer.close();
+            localApiServer = null;
+        }
         if (shellController != null) {
             shellController.dispose();
             shellController = null;

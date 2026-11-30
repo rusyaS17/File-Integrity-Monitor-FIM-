@@ -1,24 +1,30 @@
 package kz.kaznaru.fim.desktop.bootstrap;
 
 import kz.kaznaru.fim.application.ApplicationConfiguration;
+import kz.kaznaru.fim.application.BaselineRuntimeCoordinator;
+import kz.kaznaru.fim.application.BaselineStatus;
 import kz.kaznaru.fim.application.RootUpdatedEvent;
 import kz.kaznaru.fim.application.DashboardSnapshot;
 import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.database.DatabaseManager;
+import kz.kaznaru.fim.database.FileRepository;
 import kz.kaznaru.fim.desktop.controller.MainShellController;
+import kz.kaznaru.fim.desktop.controller.BackupRecoveryController;
 import kz.kaznaru.fim.model.FileStatus;
 import javafx.fxml.FXML;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -75,8 +81,36 @@ class DesktopServiceContextTest {
         try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
             assertEquals(baselineManager.getBaselineEntries(),
                     context.baselineManager().getBaselineEntries());
+            assertEquals(baselineManager.getBaselineEntries(),
+                    context.baselineRuntimeCoordinator().snapshot().entries());
             assertArrayEquals(baselineBefore,
                     Files.readAllBytes(configuration.baselineFile()));
+        }
+    }
+
+    @Test
+    void restoresBackupWhenPrimaryBaselineIsMissing() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Files.writeString(configuration.monitoredDirectory().resolve("sample.txt"), "trusted");
+        BaselineManager manager = new BaselineManager();
+        manager.createBaseline(configuration.monitoredDirectory());
+        manager.saveBaselineToFile(configuration.baselineFile());
+        manager.createBaseline(configuration.monitoredDirectory());
+        manager.saveBaselineToFile(configuration.baselineFile());
+        Path backupFile = configuration.baselineFile().resolveSibling("baseline.txt.bak");
+        byte[] backupBefore = Files.readAllBytes(backupFile);
+        Files.delete(configuration.baselineFile());
+
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            assertEquals(manager.getBaselineEntries(),
+                    context.baselineManager().getBaselineEntries());
+            assertEquals(manager.getBaselineEntries(),
+                    context.baselineRuntimeCoordinator().snapshot().entries());
+            assertTrue(context.baselineManager().wasRecoveredFromBackup());
+            assertArrayEquals(backupBefore,
+                    Files.readAllBytes(configuration.baselineFile()));
+            assertArrayEquals(backupBefore, Files.readAllBytes(backupFile));
         }
     }
 
@@ -128,6 +162,116 @@ class DesktopServiceContextTest {
     }
 
     @Test
+    void fileScannerAsyncResultsIncludePersistedStatusesHashesAndModificationTimes()
+            throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Path safe = configuration.monitoredDirectory().resolve("safe.txt");
+        Path modified = configuration.monitoredDirectory().resolve("modified.txt");
+        Path deleted = configuration.monitoredDirectory().resolve("deleted.txt");
+        Files.writeString(safe, "trusted");
+        Files.writeString(modified, "original");
+        Files.writeString(deleted, "removed");
+        BaselineManager baseline = new BaselineManager();
+        baseline.createBaseline(configuration.monitoredDirectory());
+        baseline.saveBaselineToFile(configuration.baselineFile());
+        Files.writeString(modified, "changed");
+        Files.delete(deleted);
+        Path created = configuration.monitoredDirectory().resolve("new.txt");
+        Files.writeString(created, "new");
+
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            var scan = context.scanFileResultsAsync().completion()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertEquals(4, scan.report().totalFiles());
+            assertEquals(1, scan.report().count(FileStatus.SAFE));
+            assertEquals(1, scan.report().count(FileStatus.MODIFIED));
+            assertEquals(1, scan.report().count(FileStatus.NEW));
+            assertEquals(1, scan.report().count(FileStatus.DELETED));
+            assertTrue(scan.report().results().stream()
+                    .filter(result -> result.status() != FileStatus.DELETED)
+                    .allMatch(result -> result.sha256Hash() != null
+                            && result.sha256Hash().matches("[0-9a-f]{64}")));
+            assertTrue(scan.lastModifiedTimes().containsKey(safe.toAbsolutePath().normalize()));
+            assertFalse(scan.lastModifiedTimes().containsKey(
+                    deleted.toAbsolutePath().normalize()));
+
+            var refreshed = context.refreshFileResultsAsync().completion()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(scan.report().results(), refreshed.report().results());
+        }
+    }
+
+    @Test
+    void manualScanIsRejectedWhileBaselineMaintenanceIsActive() throws Exception {
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration())) {
+            var token = context.baselineRuntimeCoordinator()
+                    .beginMaintenance(Duration.ofSeconds(1));
+            try {
+                var scan = context.scanAsync();
+                var failure = assertThrows(
+                        ExecutionException.class,
+                        () -> scan.completion().toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        BaselineRuntimeCoordinator.OperationRejectedException.class,
+                        failure.getCause());
+                assertEquals(0, context.baselineRuntimeCoordinator().activeOperationCount());
+            } finally {
+                context.baselineRuntimeCoordinator().reopenAfterRollback(token);
+            }
+        }
+    }
+
+    @Test
+    void createsInitialBaselineThroughBackgroundTask() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Files.writeString(
+                configuration.monitoredDirectory().resolve("sample.txt"), "trusted");
+
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            var creation = context.createInitialBaselineAsync()
+                    .completion()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+
+            assertEquals(BaselineStatus.State.ACTIVE, creation.status().state());
+            assertEquals(1, creation.status().entryCount());
+            assertTrue(Files.isRegularFile(configuration.baselineFile()));
+            assertFalse(Files.exists(configuration.baselineFile()
+                    .resolveSibling("baseline.txt.bak")));
+            assertEquals(1, context.baselineManager().getBaselineEntries().size());
+        }
+    }
+
+    @Test
+    void creatingBaselineWhileMonitoringPublishesSnapshotAndRestartsMonitoring()
+            throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Path monitoredFile = configuration.monitoredDirectory().resolve("sample.txt");
+        Files.writeString(monitoredFile, "trusted");
+
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            context.startMonitoringAsync().completion()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            awaitStatus(context, monitoredFile, FileStatus.NEW);
+
+            var result = context.createInitialBaselineAsync().completion()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertEquals(BaselineStatus.State.ACTIVE, result.status().state());
+            assertTrue(context.monitoringService().isRunning());
+            assertEquals(context.baselineManager().getBaselineEntries(),
+                    context.baselineRuntimeCoordinator().snapshot().entries());
+            awaitStatus(context, monitoredFile, FileStatus.SAFE);
+            assertNull(context.monitoringService().lastFailure());
+        }
+    }
+
+    @Test
     void allDesktopScreenFxmlFilesContainExpectedContentAndControllerBindings()
             throws Exception {
         assertScreenFxml(
@@ -146,10 +290,21 @@ class DesktopServiceContextTest {
                 "File Scanner",
                 "fx:id=\"monitoredRootValue\"");
         assertScreenFxml(
+                "/kz/kaznaru/fim/desktop/view/file-monitoring.fxml",
+                kz.kaznaru.fim.desktop.controller.FileMonitoringController.class,
+                "File Monitoring",
+                "fx:id=\"monitoringStateValue\"");
+        assertScreenFxml(
                 "/kz/kaznaru/fim/desktop/view/baseline-management.fxml",
                 kz.kaznaru.fim.desktop.controller.BaselineManagementController.class,
                 "Baseline Management",
                 "fx:id=\"baselinePathValue\"");
+        assertScreenFxml(
+                "/kz/kaznaru/fim/desktop/view/backup-recovery.fxml",
+                BackupRecoveryController.class,
+                "Backup &amp; Recovery",
+                "fx:id=\"backupsTable\"",
+                "fx:id=\"filesTable\"");
         assertNotNull(getClass().getResource(
                 "/kz/kaznaru/fim/desktop/css/fim-sentinel.css"));
     }
@@ -188,6 +343,26 @@ class DesktopServiceContextTest {
             assertTrue(method.isAnnotationPresent(FXML.class),
                     () -> "FXML handler is missing @FXML: " + method.getName());
         }
+    }
+
+    private void awaitStatus(
+            DesktopServiceContext context, Path file, FileStatus expected) throws Exception {
+        FileRepository repository = new FileRepository(context.databaseManager());
+        String root = context.configuration().monitoredDirectory().toString();
+        String filePath = file.toAbsolutePath().normalize().toString();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            var record = repository.findByPath(root, filePath);
+            if (record.isPresent() && record.get().status() == expected) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Interrupted while awaiting file status");
+            }
+        }
+        assertEquals(expected,
+                repository.findByPath(root, filePath).orElseThrow().status());
     }
 
     private ApplicationConfiguration configuration() {

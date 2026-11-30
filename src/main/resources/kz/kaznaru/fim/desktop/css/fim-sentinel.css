@@ -479,6 +479,44 @@
     -fx-letter-spacing: 0.8px;
 }
 
+.monitoring-status-value {
+    -fx-font-family: "Consolas";
+    -fx-font-size: 15px;
+    -fx-font-weight: 800;
+    -fx-letter-spacing: 0.8px;
+}
+
+.monitoring-status-running {
+    -fx-text-fill: #B5F577;
+}
+
+.monitoring-status-stopped {
+    -fx-text-fill: #A8B5B8;
+}
+
+.monitoring-status-error {
+    -fx-text-fill: #FF858D;
+}
+
+.monitoring-count-value {
+    -fx-text-fill: #A6F45A;
+    -fx-font-family: "Consolas";
+    -fx-font-size: 34px;
+    -fx-font-weight: 800;
+}
+
+.monitoring-latest-value {
+    -fx-text-fill: #D6E4E2;
+    -fx-font-family: "Consolas";
+    -fx-font-size: 12px;
+}
+
+.monitoring-overview-panel,
+.monitoring-events-panel,
+.monitoring-latest-panel {
+    -fx-max-width: 1200;
+}
+
 .monitoring-actions {
     -fx-padding: 4 0 0 0;
 }
@@ -544,57 +582,67 @@
     -fx-padding: 8 10;
 }
 
-.recent-events-table {
+.recent-events-table,
+.scanner-results-table {
     -fx-background-color: transparent;
     -fx-border-color: transparent;
     -fx-table-cell-border-color: #202C31;
     -fx-fixed-cell-size: 38;
 }
 
-.recent-events-table .column-header-background {
+.recent-events-table .column-header-background,
+.scanner-results-table .column-header-background {
     -fx-background-color: #172126;
     -fx-background-radius: 6 6 0 0;
 }
 
-.recent-events-table .column-header {
+.recent-events-table .column-header,
+.scanner-results-table .column-header {
     -fx-background-color: transparent;
     -fx-border-color: transparent transparent #2A383D transparent;
     -fx-padding: 9 10;
 }
 
-.recent-events-table .column-header .label {
+.recent-events-table .column-header .label,
+.scanner-results-table .column-header .label {
     -fx-text-fill: #849398;
     -fx-font-size: 9px;
     -fx-font-weight: 800;
     -fx-letter-spacing: 0.8px;
 }
 
-.recent-events-table .table-row-cell {
+.recent-events-table .table-row-cell,
+.scanner-results-table .table-row-cell {
     -fx-background-color: #12191E;
     -fx-border-color: transparent transparent #202B30 transparent;
 }
 
-.recent-events-table .table-row-cell:odd {
+.recent-events-table .table-row-cell:odd,
+.scanner-results-table .table-row-cell:odd {
     -fx-background-color: #141D21;
 }
 
-.recent-events-table .table-row-cell:hover {
+.recent-events-table .table-row-cell:hover,
+.scanner-results-table .table-row-cell:hover {
     -fx-background-color: #1A272C;
 }
 
-.recent-events-table .table-cell {
+.recent-events-table .table-cell,
+.scanner-results-table .table-cell {
     -fx-border-color: transparent;
     -fx-padding: 6 10;
     -fx-text-fill: #BBC7C8;
     -fx-font-size: 10px;
 }
 
-.recent-events-table .table-cell:first-column {
+.recent-events-table .table-cell:first-column,
+.scanner-results-table .table-cell:first-column {
     -fx-font-family: "Consolas";
     -fx-text-fill: #9BAAAC;
 }
 
-.recent-events-table .status-badge {
+.recent-events-table .status-badge,
+.scanner-results-table .status-badge {
     -fx-alignment: CENTER;
     -fx-background-radius: 5;
     -fx-padding: 4 8;
@@ -603,25 +651,67 @@
     -fx-letter-spacing: 0.5px;
 }
 
-.recent-events-table .status-safe {
+.recent-events-table .status-safe,
+.scanner-results-table .status-safe {
     -fx-background-color: #203522;
     -fx-text-fill: #B5F577;
 }
 
-.recent-events-table .status-modified {
+.recent-events-table .status-modified,
+.scanner-results-table .status-modified {
     -fx-background-color: #3D3020;
     -fx-text-fill: #FFC06A;
 }
 
-.recent-events-table .status-new {
+.recent-events-table .status-new,
+.scanner-results-table .status-new {
     -fx-background-color: #19333B;
     -fx-text-fill: #65E2F3;
 }
 
 .recent-events-table .status-deleted,
-.recent-events-table .status-error {
+.recent-events-table .status-error,
+.scanner-results-table .status-deleted,
+.scanner-results-table .status-error {
     -fx-background-color: #3D2429;
     -fx-text-fill: #FF858D;
+}
+
+.scanner-root-panel,
+.scanner-results-panel {
+    -fx-max-width: 1200;
+}
+
+.scanner-toolbar,
+.scanner-filters {
+    -fx-max-width: 1200;
+}
+
+.scanner-status-label,
+.scanner-empty-state {
+    -fx-text-fill: #93A1A5;
+    -fx-font-size: 11px;
+}
+
+.scanner-search-field,
+.scanner-status-filter {
+    -fx-background-color: #141D21;
+    -fx-background-radius: 7;
+    -fx-border-color: #34444A;
+    -fx-border-radius: 7;
+    -fx-text-fill: #D6E4E2;
+    -fx-prompt-text-fill: #718188;
+    -fx-padding: 8 10;
+}
+
+.scanner-status-filter .list-cell,
+.scanner-status-filter .list-view {
+    -fx-background-color: #141D21;
+    -fx-text-fill: #D6E4E2;
+}
+
+.scanner-results-table .table-cell {
+    -fx-font-size: 9px;
 }
 
 .baseline-status-panel,
@@ -672,4 +762,219 @@
     -fx-padding: 10 12;
     -fx-text-fill: #65E2F3;
     -fx-font-size: 11px;
+}
+
+.baseline-success-info {
+    -fx-background-color: rgba(32, 53, 34, 0.62);
+    -fx-background-radius: 7;
+    -fx-padding: 10 12;
+    -fx-text-fill: #B5F577;
+    -fx-font-size: 11px;
+}
+
+.baseline-protected-info {
+    -fx-background-color: rgba(83, 65, 24, 0.42);
+    -fx-background-radius: 7;
+    -fx-border-color: rgba(193, 153, 58, 0.42);
+    -fx-border-radius: 7;
+    -fx-padding: 8 11;
+    -fx-text-fill: #EBCB77;
+    -fx-font-size: 11px;
+}
+
+.confirmation-dialog {
+    -fx-background-color: #12191E;
+    -fx-border-color: #34444A;
+}
+
+.confirmation-dialog > .header-panel {
+    -fx-background-color: #10171B;
+}
+
+.confirmation-dialog > .header-panel .label,
+.confirmation-dialog > .content.label {
+    -fx-text-fill: #E8F0F1;
+}
+
+.confirmation-dialog .button {
+    -fx-background-color: #1B272C;
+    -fx-border-color: #34444A;
+    -fx-border-radius: 7;
+    -fx-background-radius: 7;
+    -fx-text-fill: #C6D1D1;
+}
+
+.confirmation-dialog .button:default {
+    -fx-background-color: #A6F45A;
+    -fx-border-color: #B7FF6B;
+    -fx-text-fill: #0B120B;
+}
+.settings-panel {
+    -fx-padding: 20px;
+    -fx-min-width: 0;
+}
+
+.settings-label {
+    -fx-text-fill: #8794a8;
+    -fx-font-size: 10px;
+    -fx-font-weight: bold;
+}
+
+.settings-value {
+    -fx-text-fill: #e6edf7;
+    -fx-font-size: 13px;
+    -fx-font-weight: 500;
+    -fx-wrap-text: true;
+}
+
+.settings-state-running { -fx-text-fill: #55d6a2; }
+.settings-state-stopped { -fx-text-fill: #e7b75e; }
+.settings-state-error { -fx-text-fill: #ff7474; }
+
+.backup-metric-card {
+    -fx-padding: 16;
+    -fx-min-width: 185;
+    -fx-pref-height: 104;
+}
+
+.backup-metric-detail {
+    -fx-text-fill: #EDF5F3;
+    -fx-font-family: "Consolas";
+    -fx-font-size: 15px;
+    -fx-font-weight: 700;
+}
+
+.backup-toolbar {
+    -fx-max-width: 1200;
+}
+
+.backup-history-panel,
+.backup-files-panel {
+    -fx-max-width: 1200;
+}
+
+.backup-notice {
+    -fx-background-color: rgba(83, 65, 24, 0.42);
+    -fx-background-radius: 7;
+    -fx-border-color: rgba(193, 153, 58, 0.42);
+    -fx-border-radius: 7;
+    -fx-padding: 10 12;
+    -fx-text-fill: #EBCB77;
+    -fx-font-size: 11px;
+}
+
+.success-banner {
+    -fx-background-color: rgba(32, 53, 34, 0.62);
+    -fx-background-radius: 7;
+    -fx-border-color: #344A37;
+    -fx-border-radius: 7;
+    -fx-padding: 10 12;
+    -fx-text-fill: #B5F577;
+    -fx-font-size: 11px;
+}
+
+.backup-history-table,
+.backup-files-table {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-table-cell-border-color: #202C31;
+    -fx-fixed-cell-size: 38;
+}
+
+.backup-history-table .column-header-background,
+.backup-files-table .column-header-background {
+    -fx-background-color: #172126;
+    -fx-background-radius: 6 6 0 0;
+}
+
+.backup-history-table .column-header,
+.backup-files-table .column-header {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent transparent #2A383D transparent;
+    -fx-padding: 9 10;
+}
+
+.backup-history-table .column-header .label,
+.backup-files-table .column-header .label {
+    -fx-text-fill: #849398;
+    -fx-font-size: 9px;
+    -fx-font-weight: 800;
+    -fx-letter-spacing: 0.8px;
+}
+
+.backup-history-table .table-row-cell,
+.backup-files-table .table-row-cell {
+    -fx-background-color: #12191E;
+    -fx-border-color: transparent transparent #202B30 transparent;
+}
+
+.backup-history-table .table-row-cell:odd,
+.backup-files-table .table-row-cell:odd {
+    -fx-background-color: #141D21;
+}
+
+.backup-history-table .table-row-cell:hover,
+.backup-files-table .table-row-cell:hover {
+    -fx-background-color: #1A272C;
+}
+
+.backup-history-table .table-cell,
+.backup-files-table .table-cell {
+    -fx-border-color: transparent;
+    -fx-padding: 6 10;
+    -fx-text-fill: #BBC7C8;
+    -fx-font-size: 10px;
+}
+
+.backup-history-table .table-cell:first-column,
+.backup-files-table .table-cell:first-column {
+    -fx-font-family: "Consolas";
+    -fx-text-fill: #9BAAAC;
+}
+
+.backup-status {
+    -fx-alignment: CENTER;
+    -fx-background-radius: 5;
+    -fx-padding: 4 8;
+    -fx-font-size: 8px;
+    -fx-font-weight: 800;
+    -fx-letter-spacing: 0.5px;
+}
+
+.backup-status-available {
+    -fx-background-color: #19333B;
+    -fx-text-fill: #65E2F3;
+}
+
+.backup-status-verified,
+.backup-status-restored {
+    -fx-background-color: #203522;
+    -fx-text-fill: #B5F577;
+}
+
+.backup-status-corrupted {
+    -fx-background-color: #3D2429;
+    -fx-text-fill: #FF858D;
+}
+
+.backup-status-not-available {
+    -fx-background-color: #3D3020;
+    -fx-text-fill: #FFC06A;
+}
+
+.recent-events-table .status-backup_created,
+.recent-events-table .status-backup_verified {
+    -fx-background-color: #19333B;
+    -fx-text-fill: #65E2F3;
+}
+
+.recent-events-table .status-backup_failed,
+.recent-events-table .status-restore_failed {
+    -fx-background-color: #3D2429;
+    -fx-text-fill: #FF858D;
+}
+
+.recent-events-table .status-file_restored {
+    -fx-background-color: #203522;
+    -fx-text-fill: #B5F577;
 }

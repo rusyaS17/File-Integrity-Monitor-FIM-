@@ -9,13 +9,13 @@ import java.util.Objects;
 /** Immutable event counts for a UTC time bucket containing persisted events. */
 public record EventActivityBucket(
         Instant bucketStartUtc,
-        Map<FileStatus, Long> eventCountsByType) {
+        Map<EventType, Long> eventCountsByType) {
 
     public EventActivityBucket {
         Objects.requireNonNull(bucketStartUtc, "bucketStartUtc");
         Objects.requireNonNull(eventCountsByType, "eventCountsByType");
-        EnumMap<FileStatus, Long> copiedCounts = new EnumMap<>(FileStatus.class);
-        for (Map.Entry<FileStatus, Long> entry : eventCountsByType.entrySet()) {
+        EnumMap<EventType, Long> copiedCounts = new EnumMap<>(EventType.class);
+        for (Map.Entry<EventType, Long> entry : eventCountsByType.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null || entry.getValue() <= 0) {
                 throw new IllegalArgumentException(
                         "Activity buckets must contain positive persisted event counts");
@@ -28,7 +28,7 @@ public record EventActivityBucket(
         eventCountsByType = Collections.unmodifiableMap(copiedCounts);
     }
 
-    public long count(FileStatus eventType) {
+    public long count(EventType eventType) {
         return eventCountsByType.getOrDefault(
                 Objects.requireNonNull(eventType, "eventType"), 0L);
     }

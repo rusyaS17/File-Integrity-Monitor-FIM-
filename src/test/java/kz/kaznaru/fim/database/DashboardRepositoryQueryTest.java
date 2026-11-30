@@ -3,6 +3,7 @@ package kz.kaznaru.fim.database;
 import kz.kaznaru.fim.model.EventActivityBucket;
 import kz.kaznaru.fim.model.FileStatus;
 import kz.kaznaru.fim.model.FileStatusCounts;
+import kz.kaznaru.fim.model.EventType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -57,13 +58,13 @@ class DashboardRepositoryQueryTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> statusCounts.countsByStatus().put(FileStatus.SAFE, 9L));
 
-        EnumMap<FileStatus, Long> eventCounts = new EnumMap<>(FileStatus.class);
-        eventCounts.put(FileStatus.MODIFIED, 1L);
+        EnumMap<EventType, Long> eventCounts = new EnumMap<>(EventType.class);
+        eventCounts.put(EventType.MODIFIED, 1L);
         EventActivityBucket bucket = new EventActivityBucket(Instant.EPOCH, eventCounts);
-        eventCounts.put(FileStatus.MODIFIED, 9L);
-        assertEquals(1, bucket.count(FileStatus.MODIFIED));
+        eventCounts.put(EventType.MODIFIED, 9L);
+        assertEquals(1, bucket.count(EventType.MODIFIED));
         assertThrows(UnsupportedOperationException.class,
-                () -> bucket.eventCountsByType().put(FileStatus.MODIFIED, 9L));
+                () -> bucket.eventCountsByType().put(EventType.MODIFIED, 9L));
     }
 
     @Test
@@ -86,21 +87,21 @@ class DashboardRepositoryQueryTest {
             throws Exception {
         long fileId = saveFile(ROOT, "history.txt", FileStatus.SAFE);
         Instant base = Instant.parse("2026-11-21T10:00:00Z");
-        saveEvent(fileId, ROOT, "history.txt", FileStatus.NEW,
+        saveEvent(fileId, ROOT, "history.txt", EventType.NEW,
                 base, "oldest");
-        saveEvent(fileId, ROOT, "history.txt", FileStatus.MODIFIED,
+        saveEvent(fileId, ROOT, "history.txt", EventType.MODIFIED,
                 base.plusSeconds(60), "middle");
-        saveEvent(fileId, ROOT, "history.txt", FileStatus.SAFE,
+        saveEvent(fileId, ROOT, "history.txt", EventType.SAFE,
                 base.plusSeconds(60), "middle-tie-later-id");
-        saveEvent(fileId, ROOT, "history.txt", FileStatus.ERROR,
+        saveEvent(fileId, ROOT, "history.txt", EventType.ERROR,
                 base.plusSeconds(120), "newest");
-        saveEvent(fileId, ROOT, "history.txt", FileStatus.NEW,
+        saveEvent(fileId, ROOT, "history.txt", EventType.NEW,
                 base.plusSeconds(180).plusNanos(2), "sub-millisecond-newer");
-        saveEvent(fileId, ROOT, "history.txt", FileStatus.MODIFIED,
+        saveEvent(fileId, ROOT, "history.txt", EventType.MODIFIED,
                 base.plusSeconds(180).plusNanos(1), "sub-millisecond-older");
 
         long otherRootFileId = saveFile("C:\\other", "history.txt", FileStatus.SAFE);
-        saveEvent(otherRootFileId, "C:\\other", "history.txt", FileStatus.DELETED,
+        saveEvent(otherRootFileId, "C:\\other", "history.txt", EventType.DELETED,
                 base.plusSeconds(180), "other-root");
 
         List<FileEventRecord> firstPage =
@@ -126,18 +127,18 @@ class DashboardRepositoryQueryTest {
     void recentEventsCanBeFilteredByEventTypeAndReturnEmptyResults() throws Exception {
         long fileId = saveFile(ROOT, "filter.txt", FileStatus.SAFE);
         Instant time = Instant.parse("2026-11-21T10:00:00Z");
-        saveEvent(fileId, ROOT, "filter.txt", FileStatus.NEW, time, "new");
-        saveEvent(fileId, ROOT, "filter.txt", FileStatus.MODIFIED,
+        saveEvent(fileId, ROOT, "filter.txt", EventType.NEW, time, "new");
+        saveEvent(fileId, ROOT, "filter.txt", EventType.MODIFIED,
                 time.plusSeconds(1), "modified");
 
         List<FileEventRecord> newEvents = eventRepository.findRecentByRoot(
-                ROOT, 10, 0, Optional.of(FileStatus.NEW));
+                ROOT, 10, 0, Optional.of(EventType.NEW));
 
         assertEquals(List.of("new"), newEvents.stream()
                 .map(FileEventRecord::details)
                 .toList());
         assertTrue(eventRepository.findRecentByRoot(
-                ROOT, 10, 0, Optional.of(FileStatus.DELETED)).isEmpty());
+                ROOT, 10, 0, Optional.of(EventType.DELETED)).isEmpty());
         assertTrue(eventRepository.findRecentByRoot(
                 "C:\\missing", 10, 0).isEmpty());
     }
@@ -148,15 +149,15 @@ class DashboardRepositoryQueryTest {
         long fileId = saveFile(ROOT, "activity.txt", FileStatus.SAFE);
         Instant from = Instant.parse("2026-11-21T10:00:00.000000001Z");
         Instant to = from.plus(Duration.ofHours(2));
-        saveEvent(fileId, ROOT, "activity.txt", FileStatus.NEW,
+        saveEvent(fileId, ROOT, "activity.txt", EventType.NEW,
                 from, "at-start");
-        saveEvent(fileId, ROOT, "activity.txt", FileStatus.ERROR,
+        saveEvent(fileId, ROOT, "activity.txt", EventType.ERROR,
                 from.plus(Duration.ofHours(1)).minusNanos(2), "before-hour-boundary");
-        saveEvent(fileId, ROOT, "activity.txt", FileStatus.MODIFIED,
+        saveEvent(fileId, ROOT, "activity.txt", EventType.MODIFIED,
                 from.plus(Duration.ofHours(1)), "at-hour-boundary");
-        saveEvent(fileId, ROOT, "activity.txt", FileStatus.DELETED,
+        saveEvent(fileId, ROOT, "activity.txt", EventType.DELETED,
                 to, "at-exclusive-end");
-        saveEvent(fileId, ROOT, "activity.txt", FileStatus.SAFE,
+        saveEvent(fileId, ROOT, "activity.txt", EventType.SAFE,
                 from.minusNanos(1), "before-range");
 
         List<EventActivityBucket> buckets = eventRepository.findActivityByRoot(
@@ -165,11 +166,11 @@ class DashboardRepositoryQueryTest {
         assertEquals(2, buckets.size());
         assertEquals(Instant.parse("2026-11-21T10:00:00Z"), buckets.get(0).bucketStartUtc());
         assertEquals(2, buckets.get(0).totalEvents());
-        assertEquals(1, buckets.get(0).count(FileStatus.NEW));
-        assertEquals(1, buckets.get(0).count(FileStatus.ERROR));
+        assertEquals(1, buckets.get(0).count(EventType.NEW));
+        assertEquals(1, buckets.get(0).count(EventType.ERROR));
         assertEquals(Instant.parse("2026-11-21T11:00:00Z"), buckets.get(1).bucketStartUtc());
         assertEquals(1, buckets.get(1).totalEvents());
-        assertEquals(1, buckets.get(1).count(FileStatus.MODIFIED));
+        assertEquals(1, buckets.get(1).count(EventType.MODIFIED));
         assertTrue(eventRepository.findActivityByRoot(
                 "C:\\missing", from, to, Duration.ofHours(1)).isEmpty());
     }
@@ -210,7 +211,7 @@ class DashboardRepositoryQueryTest {
             long fileId,
             String root,
             String fileName,
-            FileStatus eventType,
+            EventType eventType,
             Instant occurredAt,
             String details) throws SQLException {
         eventRepository.save(new FileEventRecord(

@@ -3,6 +3,7 @@ package kz.kaznaru.fim.application;
 import kz.kaznaru.fim.core.FileWatchEvent;
 import kz.kaznaru.fim.core.FileWatcher;
 import kz.kaznaru.fim.core.WatchEventDebouncer;
+import kz.kaznaru.fim.model.ScanReport;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -27,6 +28,7 @@ public final class MonitoringService implements AutoCloseable {
 
     private final Path monitoredRoot;
     private final EventProcessor eventProcessor;
+    private final BaselineRuntimeCoordinator baselineCoordinator;
     private final Duration debounceDuration;
     private final Duration reconciliationInterval;
     private final Consumer<Throwable> errorHandler;
@@ -35,6 +37,7 @@ public final class MonitoringService implements AutoCloseable {
     private final Object processingLock = new Object();
 
     private volatile boolean running;
+    private volatile boolean finalReconciliationRequired;
     private volatile Throwable lastFailure;
     private FileWatcher fileWatcher;
     private WatchEventDebouncer debouncer;
@@ -47,7 +50,8 @@ public final class MonitoringService implements AutoCloseable {
             Duration debounceDuration,
             Duration reconciliationInterval) {
         this(monitoredRoot, eventProcessor, debounceDuration, reconciliationInterval,
-                failure -> System.err.println("Monitoring error: " + failure.getMessage()));
+                failure -> System.err.println("Monitoring error: " + failure.getMessage()),
+                null);
     }
 
     public MonitoringService(
@@ -56,29 +60,63 @@ public final class MonitoringService implements AutoCloseable {
             Duration debounceDuration,
             Duration reconciliationInterval,
             Consumer<Throwable> errorHandler) {
+        this(monitoredRoot, eventProcessor, debounceDuration, reconciliationInterval,
+                errorHandler, null);
+    }
+
+    public MonitoringService(
+            Path monitoredRoot,
+            EventProcessor eventProcessor,
+            Duration debounceDuration,
+            Duration reconciliationInterval,
+            BaselineRuntimeCoordinator baselineCoordinator) {
+        this(monitoredRoot, eventProcessor, debounceDuration, reconciliationInterval,
+                failure -> System.err.println("Monitoring error: " + failure.getMessage()),
+                baselineCoordinator);
+    }
+
+    public MonitoringService(
+            Path monitoredRoot,
+            EventProcessor eventProcessor,
+            Duration debounceDuration,
+            Duration reconciliationInterval,
+            Consumer<Throwable> errorHandler,
+            BaselineRuntimeCoordinator baselineCoordinator) {
         this.monitoredRoot = Objects.requireNonNull(monitoredRoot, "monitoredRoot")
                 .toAbsolutePath().normalize();
         this.eventProcessor = Objects.requireNonNull(eventProcessor, "eventProcessor");
+        this.baselineCoordinator = baselineCoordinator;
         this.debounceDuration = requireNonNegative(debounceDuration, "debounceDuration");
         this.reconciliationInterval = requirePositive(
                 reconciliationInterval, "reconciliationInterval");
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
     }
 
-    public synchronized void start() throws IOException {
+    public void start() throws IOException {
+        if (baselineCoordinator == null) {
+            startInternal();
+            return;
+        }
+        try (BaselineRuntimeCoordinator.OperationLease ignored =
+                     baselineCoordinator.acquireOperation()) {
+            startInternal();
+        }
+    }
+
+    private synchronized void startInternal() throws IOException {
         if (running) {
             return;
         }
-        if (!Files.isDirectory(monitoredRoot)) {
-            throw new IOException("Monitored root is not a directory: " + monitoredRoot);
-        }
-        MonitoringService active = ACTIVE_ROOTS.putIfAbsent(monitoredRoot, this);
-        if (active != null && active != this) {
-            throw new IllegalStateException(
-                    "A monitoring service is already running for: " + monitoredRoot);
-        }
-
         try {
+            if (!Files.isDirectory(monitoredRoot)) {
+                throw new IOException("Monitored root is not a directory: " + monitoredRoot);
+            }
+            MonitoringService active = ACTIVE_ROOTS.putIfAbsent(monitoredRoot, this);
+            if (active != null && active != this) {
+                throw new IllegalStateException(
+                        "A monitoring service is already running for: " + monitoredRoot);
+            }
+            lastFailure = null;
             fileWatcher = new FileWatcher(monitoredRoot);
             debouncer = new WatchEventDebouncer(debounceDuration);
             watcherExecutor = Executors.newSingleThreadExecutor(
@@ -86,6 +124,7 @@ public final class MonitoringService implements AutoCloseable {
             reconciliationExecutor = Executors.newSingleThreadScheduledExecutor(
                     namedThreadFactory("fim-reconcile-" + threadSuffix()));
             running = true;
+            finalReconciliationRequired = true;
 
             watcherExecutor.submit(() -> {
                 try {
@@ -104,37 +143,119 @@ public final class MonitoringService implements AutoCloseable {
                     TimeUnit.NANOSECONDS);
         } catch (IOException | RuntimeException exception) {
             running = false;
+            finalReconciliationRequired = false;
             closeResources();
             ACTIVE_ROOTS.remove(monitoredRoot, this);
+            reportFailure(exception);
             throw exception;
         }
     }
 
     public void stop() {
-        synchronized (this) {
-            if (!running && fileWatcher == null && debouncer == null
-                    && watcherExecutor == null && reconciliationExecutor == null) {
-                ACTIVE_ROOTS.remove(monitoredRoot, this);
-                return;
-            }
-            boolean reconcileFinalState = running;
-            running = false;
-            closeResources();
+        if (baselineCoordinator == null) {
+            stopInternal(null);
+            return;
+        }
+        try (BaselineRuntimeCoordinator.OperationLease lease =
+                     baselineCoordinator.acquireOperation()) {
+            stopInternal(lease);
+        } catch (BaselineRuntimeCoordinator.OperationRejectedException ignored) {
+            // Baseline maintenance owns watcher shutdown and final reconciliation.
+        }
+    }
+
+    private synchronized void stopInternal(
+            BaselineRuntimeCoordinator.OperationLease lease) {
+        Throwable failureBeforeStop = lastFailure;
+        boolean reconcileFinalState = running || finalReconciliationRequired;
+        if (!reconcileFinalState && fileWatcher == null && debouncer == null
+                && watcherExecutor == null && reconciliationExecutor == null) {
+            ACTIVE_ROOTS.remove(monitoredRoot, this);
+            return;
+        }
+        running = false;
+        closeResources();
+        Throwable closeFailure = lastFailure != failureBeforeStop ? lastFailure : null;
+        try {
             if (reconcileFinalState) {
                 synchronized (processingLock) {
-                    try {
+                    if (baselineCoordinator == null) {
                         eventProcessor.reconcile();
-                    } catch (IOException | java.sql.SQLException | RuntimeException exception) {
-                        reportFailure(exception);
+                    } else {
+                        eventProcessor.reconcile(lease);
                     }
+                    finalReconciliationRequired = false;
                 }
             }
+        } catch (IOException | java.sql.SQLException | RuntimeException exception) {
+            reportFailure(exception);
+        } finally {
             ACTIVE_ROOTS.remove(monitoredRoot, this);
+        }
+        if (closeFailure != null) {
+            reportFailure(new IOException(
+                    "Monitoring resources did not stop cleanly", closeFailure));
+        }
+    }
+
+    /**
+     * Stops monitoring and reconciles filesystem state while ordinary operations
+     * are blocked by a valid baseline maintenance token.
+     */
+    public void stopForMaintenance(
+            BaselineRuntimeCoordinator.MaintenanceToken token)
+            throws IOException, java.sql.SQLException {
+        if (baselineCoordinator == null) {
+            throw new IllegalStateException(
+                    "Maintenance shutdown requires a runtime coordinator");
+        }
+        baselineCoordinator.snapshotForMaintenance(token);
+        synchronized (this) {
+            Throwable failureBeforeStop = lastFailure;
+            boolean reconcileFinalState = running || finalReconciliationRequired;
+            running = false;
+            closeResources();
+            Throwable closeFailure = lastFailure != failureBeforeStop ? lastFailure : null;
+            try {
+                if (reconcileFinalState) {
+                    synchronized (processingLock) {
+                        eventProcessor.reconcileDuringMaintenance(token);
+                        finalReconciliationRequired = false;
+                    }
+                }
+            } catch (IOException | java.sql.SQLException | RuntimeException failure) {
+                if (closeFailure != null && closeFailure != failure) {
+                    failure.addSuppressed(closeFailure);
+                }
+                throw failure;
+            } finally {
+                ACTIVE_ROOTS.remove(monitoredRoot, this);
+            }
+            if (closeFailure != null) {
+                throw new IOException(
+                        "Monitoring resources did not stop cleanly", closeFailure);
+            }
         }
     }
 
     public boolean isRunning() {
         return running;
+    }
+
+    /**
+     * Runs a manual scan through the same serialization gate used by watcher
+     * events and periodic reconciliation.
+     */
+    public ScanReport scanManually(BaselineRuntimeCoordinator.OperationLease lease)
+            throws IOException, java.sql.SQLException {
+        if (baselineCoordinator == null) {
+            throw new IllegalStateException(
+                    "Manual scans require a baseline runtime coordinator");
+        }
+        Objects.requireNonNull(lease, "lease");
+        synchronized (processingLock) {
+            return eventProcessor.reconcile(lease);
+        }
     }
 
     public void addErrorListener(Consumer<Throwable> listener) {
@@ -161,6 +282,8 @@ public final class MonitoringService implements AutoCloseable {
             }
             try {
                 eventProcessor.process(event);
+            } catch (BaselineRuntimeCoordinator.OperationRejectedException ignored) {
+                // Maintenance will reconcile the final filesystem state before commit.
             } catch (IOException | java.sql.SQLException | RuntimeException exception) {
                 reportFailure(exception);
             }
@@ -179,6 +302,8 @@ public final class MonitoringService implements AutoCloseable {
             }
             try {
                 eventProcessor.reconcile();
+            } catch (BaselineRuntimeCoordinator.OperationRejectedException ignored) {
+                // Maintenance will reconcile the final filesystem state before commit.
             } catch (IOException | java.sql.SQLException | RuntimeException exception) {
                 reportFailure(exception);
             }

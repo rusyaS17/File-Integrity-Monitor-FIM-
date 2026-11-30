@@ -2,18 +2,29 @@ package kz.kaznaru.fim.desktop.navigation;
 
 import kz.kaznaru.fim.application.ApplicationConfiguration;
 import kz.kaznaru.fim.core.BaselineManager;
+import kz.kaznaru.fim.model.FileScanResult;
+import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 import kz.kaznaru.fim.desktop.bootstrap.DesktopServiceContext;
 import kz.kaznaru.fim.desktop.controller.BaselineManagementController;
+import kz.kaznaru.fim.desktop.controller.BackupRecoveryController;
 import kz.kaznaru.fim.desktop.controller.DashboardController;
+import kz.kaznaru.fim.desktop.controller.EventHistoryController;
+import kz.kaznaru.fim.desktop.controller.FileMonitoringController;
 import kz.kaznaru.fim.desktop.controller.FileScannerController;
 import kz.kaznaru.fim.desktop.controller.MainShellController;
+import kz.kaznaru.fim.desktop.controller.SettingsController;
+import kz.kaznaru.fim.database.FileEventRecord;
 import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
 import javafx.scene.layout.StackPane;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,6 +39,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -137,6 +149,30 @@ class DesktopScreenNavigationTest {
                         ((javafx.scene.control.Label)
                                 controllerField(scannerController, "monitoredRootValue")).getText());
 
+                Button monitoringButton =
+                        (Button) shellLoader.getNamespace().get("monitoringButton");
+                assertFalse(monitoringButton.isDisabled());
+                monitoringButton.fire();
+                assertEquals(NavigationDestination.FILE_MONITORING,
+                        shellController.activeDestination());
+                assertInstanceOf(FileMonitoringController.class,
+                        shellController.activeScreenController());
+                Parent monitoringRoot = (Parent) contentHost.getChildren().get(0);
+                assertNotSame(scannerRoot, monitoringRoot);
+
+                Button historyButton =
+                        (Button) shellLoader.getNamespace().get("historyButton");
+                historyButton.fire();
+                assertEquals(NavigationDestination.EVENT_HISTORY,
+                        shellController.activeDestination());
+                assertEquals(NavigationDestination.EVENT_HISTORY,
+                        shellController.navigationState().activeDestination());
+                EventHistoryController historyController = assertInstanceOf(
+                        EventHistoryController.class, shellController.activeScreenController());
+                Parent historyRoot = (Parent) contentHost.getChildren().get(0);
+                assertNotSame(monitoringRoot, historyRoot);
+                assertNotNull(controllerField(historyController, "eventsTable"));
+
                 Button baselineButton =
                         (Button) shellLoader.getNamespace().get("baselineButton");
                 baselineButton.fire();
@@ -149,8 +185,42 @@ class DesktopScreenNavigationTest {
                         shellController.activeScreenController());
                 assertEquals(1, contentHost.getChildren().size());
                 Parent baselineRoot = (Parent) contentHost.getChildren().get(0);
-                assertNotSame(scannerRoot, baselineRoot);
+                assertNotSame(historyRoot, baselineRoot);
                 assertNotNull(baselineController);
+
+                Button backupRecoveryButton = (Button) shellLoader.getNamespace()
+                        .get("backupRecoveryButton");
+                assertFalse(backupRecoveryButton.isDisabled());
+                backupRecoveryButton.fire();
+                assertEquals(NavigationDestination.BACKUP_RECOVERY,
+                        shellController.activeDestination());
+                assertEquals(NavigationDestination.BACKUP_RECOVERY,
+                        shellController.navigationState().activeDestination());
+                BackupRecoveryController backupRecoveryController = assertInstanceOf(
+                        BackupRecoveryController.class,
+                        shellController.activeScreenController());
+                Parent backupRecoveryRoot = (Parent) contentHost.getChildren().get(0);
+                assertNotSame(baselineRoot, backupRecoveryRoot);
+                assertNotNull(controllerField(backupRecoveryController, "backupsTable"));
+                assertTrue(((Button) controllerField(
+                        backupRecoveryController, "createBackupButton")).isDisabled());
+                assertTrue(((Label) controllerField(
+                        backupRecoveryController, "baselineNoticeLabel")).isVisible());
+
+                Button settingsButton =
+                        (Button) shellLoader.getNamespace().get("settingsButton");
+                assertFalse(settingsButton.isDisabled());
+                settingsButton.fire();
+                assertEquals(NavigationDestination.SETTINGS,
+                        shellController.activeDestination());
+                SettingsController settingsController = assertInstanceOf(
+                        SettingsController.class, shellController.activeScreenController());
+                assertNotNull(settingsController);
+                Parent settingsRoot = (Parent) contentHost.getChildren().get(0);
+                assertNotSame(backupRecoveryRoot, settingsRoot);
+                assertEquals(configuration.monitoredDirectory().toString(),
+                        ((Label) controllerField(settingsController,
+                                "monitoredDirectoryValue")).getText());
 
                 ((Button) shellLoader.getNamespace().get("dashboardButton")).fire();
                 assertEquals(NavigationDestination.DASHBOARD,
@@ -160,7 +230,7 @@ class DesktopScreenNavigationTest {
                 assertInstanceOf(DashboardController.class,
                         shellController.activeScreenController());
                 assertEquals(1, contentHost.getChildren().size());
-                assertNotSame(baselineRoot, contentHost.getChildren().get(0));
+                assertNotSame(settingsRoot, contentHost.getChildren().get(0));
                 assertSame(databaseManager, context.databaseManager());
                 ((ScrollPane) contentHost.getChildren().get(0)).setVvalue(1.0);
                 return null;
@@ -187,7 +257,17 @@ class DesktopScreenNavigationTest {
                     assertTrue(handles.statusBadge().getStyleClass()
                             .contains("baseline-status-not-created"));
                     assertEquals("Not present", handles.backupStatusValue().getText());
+                    assertEquals(configuration.baselineFile().resolveSibling(
+                                    "baseline.txt.bak").toAbsolutePath().normalize().toString(),
+                            handles.backupPathValue().getText());
                     assertEquals("0", handles.protectedFilesValue().getText());
+                    assertFalse(handles.createBaselineButton().isDisabled());
+                    assertEquals("Create Initial Baseline",
+                            handles.createBaselineButton().getText());
+                    assertFalse(handles.baselineExistsInfo().isVisible());
+                    assertFalse(handles.baselineExistsInfo().isManaged());
+                    assertTrue(handles.createBaselineButton().getTooltip().getText()
+                            .contains("protected from overwrite"));
                     assertEquals(
                             configuration.baselineFile().toAbsolutePath().normalize().toString(),
                             handles.baselinePathValue().getText());
@@ -236,6 +316,96 @@ class DesktopScreenNavigationTest {
     }
 
     @Test
+    void fileMonitoringScreenControlsExistingServiceAndShowsPersistedChanges()
+            throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            FileMonitoringScreenHandles handles = loadFileMonitoringScreen(context);
+            try {
+                awaitText(handles.statusValue(), "STOPPED");
+                runOnFxThread(() -> {
+                    assertEquals(configuration.monitoredDirectory().toAbsolutePath()
+                                    .normalize().toString(),
+                            handles.rootValue().getText());
+                    assertEquals("0", handles.processedFilesValue().getText());
+                    assertTrue(handles.emptyStateLabel().isVisible());
+                    assertFalse(handles.startButton().isDisabled());
+                    assertTrue(handles.stopButton().isDisabled());
+                    return null;
+                });
+
+                Files.delete(configuration.monitoredDirectory());
+                runOnFxThread(() -> {
+                    handles.startButton().fire();
+                    return null;
+                });
+                awaitText(handles.statusValue(), "ERROR");
+                awaitVisible(handles.errorLabel());
+                runOnFxThread(() -> {
+                    assertTrue(handles.errorLabel().getText()
+                            .contains("Monitored root is not a directory"));
+                    return null;
+                });
+
+                Files.createDirectories(configuration.monitoredDirectory());
+                runOnFxThread(() -> {
+                    handles.startButton().fire();
+                    return null;
+                });
+                awaitText(handles.statusValue(), "RUNNING");
+                assertTrue(context.monitoringService().isRunning(),
+                        "The screen must control the shared MonitoringService");
+
+                Path createdFile = configuration.monitoredDirectory().resolve("observed.txt");
+                Files.writeString(createdFile, "observed");
+                awaitCondition(() -> runOnFxThread(() ->
+                                handles.eventsTable().getItems().stream().anyMatch(event ->
+                                        event.filePath().equals(createdFile.toAbsolutePath()
+                                                        .normalize().toString())
+                                                && event.eventType() == EventType.NEW)),
+                        Duration.ofSeconds(5),
+                        "New monitoring event was not rendered from SQLite");
+                runOnFxThread(() -> {
+                    assertEquals("1", handles.processedFilesValue().getText());
+                    assertTrue(handles.lastChangeValue().getText().contains("observed.txt"));
+                    assertTrue(handles.eventsTable().getItems().stream()
+                            .allMatch(event -> !event.occurredAtUtc().isBlank()));
+                    return null;
+                });
+
+                CountDownLatch refreshCompleted = new CountDownLatch(1);
+                AtomicBoolean refreshStarted = new AtomicBoolean();
+                runOnFxThread(() -> {
+                    handles.progress().visibleProperty().addListener(
+                            (observable, oldValue, visible) -> {
+                                if (visible) {
+                                    refreshStarted.set(true);
+                                } else if (refreshStarted.get()) {
+                                    refreshCompleted.countDown();
+                                }
+                            });
+                    handles.refreshButton().fire();
+                    return null;
+                });
+                assertTrue(refreshCompleted.await(5, TimeUnit.SECONDS),
+                        "Manual monitoring refresh did not complete");
+
+                runOnFxThread(() -> {
+                    handles.stopButton().fire();
+                    return null;
+                });
+                awaitText(handles.statusValue(), "STOPPED");
+                assertFalse(context.monitoringService().isRunning());
+            } finally {
+                runOnFxThread(() -> {
+                    handles.controller().dispose();
+                    return null;
+                });
+            }
+        }
+    }
+
+    @Test
     void baselineScreenRendersActiveStatusAndBackupAvailability() throws Exception {
         ApplicationConfiguration configuration = configuration();
         createMonitoredFile(configuration);
@@ -251,6 +421,19 @@ class DesktopScreenNavigationTest {
                             .contains("baseline-status-active"));
                     assertEquals("Not present", handles.backupStatusValue().getText());
                     assertEquals("1", handles.protectedFilesValue().getText());
+                    assertTrue(handles.createBaselineButton().isDisabled());
+                    assertEquals("Create Initial Baseline",
+                            handles.createBaselineButton().getText());
+                    assertTrue(handles.baselineExistsInfo().isVisible());
+                    assertTrue(handles.baselineExistsInfo().isManaged());
+                    assertEquals(
+                            "Baseline already exists. Existing baseline is protected from overwrite.",
+                            handles.baselineExistsInfo().getText());
+                    assertTrue(handles.createBaselineButton().getTooltip().getText()
+                            .contains("protected from overwrite"));
+                    assertEquals(configuration.baselineFile().resolveSibling(
+                                    "baseline.txt.bak").toAbsolutePath().normalize().toString(),
+                            handles.backupPathValue().getText());
                     return null;
                 });
                 assertTrue(handles.updatesOnFxThread().get(),
@@ -335,6 +518,180 @@ class DesktopScreenNavigationTest {
         }
     }
 
+    @Test
+    void fileScannerRunsAsyncRefreshesSavedResultsAndFiltersRows() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Path safe = configuration.monitoredDirectory().resolve("safe.txt");
+        Path modified = configuration.monitoredDirectory().resolve("modified.txt");
+        Path deleted = configuration.monitoredDirectory().resolve("deleted.txt");
+        Files.writeString(safe, "trusted");
+        Files.writeString(modified, "original");
+        Files.writeString(deleted, "removed");
+        BaselineManager baseline = new BaselineManager();
+        baseline.createBaseline(configuration.monitoredDirectory());
+        baseline.saveBaselineToFile(configuration.baselineFile());
+        Files.writeString(modified, "changed");
+        Files.delete(deleted);
+        Files.writeString(configuration.monitoredDirectory().resolve("new.txt"), "new");
+
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            FileScannerScreenHandles handles = loadFileScannerScreen(context);
+            AtomicBoolean progressShown = new AtomicBoolean();
+            try {
+                awaitText(handles.statusLabel(), "Saved results refreshed.");
+                runOnFxThread(() -> {
+                    handles.progress().visibleProperty().addListener(
+                            (observable, oldValue, visible) -> {
+                                if (visible) {
+                                    progressShown.set(true);
+                                }
+                            });
+                    handles.scanNowButton().fire();
+                    assertEquals("Scanning monitored directory...",
+                            handles.statusLabel().getText());
+                    return null;
+                });
+                awaitText(handles.statusLabel(), "Scan complete.");
+
+                runOnFxThread(() -> {
+                    assertTrue(progressShown.get(), "Scan progress was never shown");
+                    assertFalse(handles.progress().isVisible());
+                    assertEquals(4, handles.resultsTable().getItems().size());
+                    assertEquals(1, countStatus(handles.resultsTable(), FileStatus.SAFE));
+                    assertEquals(1, countStatus(handles.resultsTable(), FileStatus.MODIFIED));
+                    assertEquals(1, countStatus(handles.resultsTable(), FileStatus.NEW));
+                    assertEquals(1, countStatus(handles.resultsTable(), FileStatus.DELETED));
+                    assertEquals(6, handles.statusFilter().getItems().size());
+
+                    handles.searchField().setText("monitored");
+                    assertEquals(4, handles.resultsTable().getItems().size());
+                    handles.searchField().setText("modified.txt");
+                    assertEquals(1, handles.resultsTable().getItems().size());
+                    assertEquals(FileStatus.MODIFIED,
+                            handles.resultsTable().getItems().get(0).status());
+                    handles.searchField().clear();
+                    handles.statusFilter().setValue(FileStatus.SAFE.name());
+                    assertEquals(1, handles.resultsTable().getItems().size());
+                    assertEquals(FileStatus.SAFE,
+                            handles.resultsTable().getItems().get(0).status());
+                    handles.statusFilter().setValue("All statuses");
+                    return null;
+                });
+
+                runOnFxThread(() -> {
+                    handles.refreshResultsButton().fire();
+                    assertEquals("Loading saved scan results...",
+                            handles.statusLabel().getText());
+                    return null;
+                });
+                awaitText(handles.statusLabel(), "Saved results refreshed.");
+                runOnFxThread(() -> {
+                    assertEquals(4, handles.resultsTable().getItems().size());
+                    return null;
+                });
+            } finally {
+                runOnFxThread(() -> {
+                    handles.controller().dispose();
+                    return null;
+                });
+            }
+        }
+    }
+
+    @Test
+    void fileScannerDisplaysMissingDirectoryErrors() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+            FileScannerScreenHandles handles = loadFileScannerScreen(context);
+            try {
+                awaitText(handles.statusLabel(), "Saved results refreshed.");
+                Files.delete(configuration.monitoredDirectory());
+                runOnFxThread(() -> {
+                    handles.scanNowButton().fire();
+                    return null;
+                });
+                awaitVisible(handles.errorLabel());
+                runOnFxThread(() -> {
+                    assertTrue(handles.errorLabel().getText().startsWith("Scan failed:"));
+                    assertTrue(handles.errorLabel().getText()
+                            .contains("Monitored folder does not exist"));
+                    return null;
+                });
+            } finally {
+                runOnFxThread(() -> {
+                    handles.controller().dispose();
+                    return null;
+                });
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private FileScannerScreenHandles loadFileScannerScreen(DesktopServiceContext context)
+            throws Exception {
+        return runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource(
+                    "/kz/kaznaru/fim/desktop/view/file-scanner.fxml"));
+            loader.setControllerFactory(type -> {
+                if (type == FileScannerController.class) {
+                    return new FileScannerController(context);
+                }
+                throw new IllegalArgumentException("Unexpected controller " + type);
+            });
+            loader.load();
+            FileScannerController controller = loader.getController();
+            TableView<FileScanResult> table =
+                    (TableView<FileScanResult>) controllerField(controller, "resultsTable");
+            return new FileScannerScreenHandles(
+                    controller,
+                    (Button) controllerField(controller, "scanNowButton"),
+                    (Button) controllerField(controller, "refreshResultsButton"),
+                    (TextField) controllerField(controller, "searchField"),
+                    (ComboBox<String>) controllerField(controller, "statusFilter"),
+                    table,
+                    (Label) controllerField(controller, "scanStatusLabel"),
+                    (Label) controllerField(controller, "scanErrorLabel"),
+                    (ProgressIndicator) controllerField(controller, "scanProgress"));
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private FileMonitoringScreenHandles loadFileMonitoringScreen(
+            DesktopServiceContext context) throws Exception {
+        return runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource(
+                    "/kz/kaznaru/fim/desktop/view/file-monitoring.fxml"));
+            loader.setControllerFactory(type -> {
+                if (type == FileMonitoringController.class) {
+                    return new FileMonitoringController(context, () -> { });
+                }
+                throw new IllegalArgumentException("Unexpected controller " + type);
+            });
+            loader.load();
+            FileMonitoringController controller = loader.getController();
+            return new FileMonitoringScreenHandles(
+                    controller,
+                    (Label) controllerField(controller, "monitoringStateValue"),
+                    (Label) controllerField(controller, "monitoredRootValue"),
+                    (Label) controllerField(controller, "processedFilesValue"),
+                    (Label) controllerField(controller, "lastChangeValue"),
+                    (Label) controllerField(controller, "errorLabel"),
+                    (Label) controllerField(controller, "emptyStateLabel"),
+                    (Button) controllerField(controller, "startMonitoringButton"),
+                    (Button) controllerField(controller, "stopMonitoringButton"),
+                    (Button) controllerField(controller, "refreshButton"),
+                    (ProgressIndicator) controllerField(controller, "monitoringProgress"),
+                    (TableView<FileEventRecord>) controllerField(controller, "eventsTable"));
+        });
+    }
+
+    private static long countStatus(TableView<FileScanResult> table, FileStatus status) {
+        return table.getItems().stream()
+                .filter(result -> result.status() == status)
+                .count();
+    }
+
     private BaselineScreenHandles loadBaselineScreen(DesktopServiceContext context)
             throws Exception {
         return runOnFxThread(() -> {
@@ -352,20 +709,25 @@ class DesktopScreenNavigationTest {
             Label statusBadge = (Label) controllerField(controller, "statusBadge");
             Label baselinePathValue = (Label) controllerField(controller, "baselinePathValue");
             Label backupStatusValue = (Label) controllerField(controller, "backupStatusValue");
+            Label backupPathValue = (Label) controllerField(controller, "backupPathValue");
             Label protectedFilesValue =
                     (Label) controllerField(controller, "protectedFilesValue");
             Label monitoredDirectoryValue =
                     (Label) controllerField(controller, "monitoredDirectoryValue");
             Label recoveryInfo = (Label) controllerField(controller, "recoveryInfo");
             Label errorLabel = (Label) controllerField(controller, "errorLabel");
+            Label baselineExistsInfo =
+                    (Label) controllerField(controller, "baselineExistsInfo");
             for (Label label : new Label[] {
                     statusBadge,
                     baselinePathValue,
                     backupStatusValue,
+                    backupPathValue,
                     protectedFilesValue,
                     monitoredDirectoryValue,
                     recoveryInfo,
-                    errorLabel}) {
+                    errorLabel,
+                    baselineExistsInfo}) {
                 watchFxThreadUpdates(label, updatesOnFxThread);
             }
             ProgressIndicator loadingIndicator =
@@ -378,12 +740,15 @@ class DesktopScreenNavigationTest {
                     statusBadge,
                     baselinePathValue,
                     backupStatusValue,
+                    backupPathValue,
                     protectedFilesValue,
                     monitoredDirectoryValue,
                     recoveryInfo,
                     errorLabel,
+                    baselineExistsInfo,
                     loadingIndicator,
                     (Button) controllerField(controller, "refreshButton"),
+                    (Button) controllerField(controller, "createBaselineButton"),
                     updatesOnFxThread);
         });
     }
@@ -433,6 +798,22 @@ class DesktopScreenNavigationTest {
         });
         assertTrue(visible.await(5, TimeUnit.SECONDS), "Expected error state to be visible");
         runOnFxThread(() -> null);
+    }
+
+    private static void awaitCondition(
+            Callable<Boolean> condition, Duration timeout, String failureMessage)
+            throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (condition.call()) {
+                return;
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Interrupted while awaiting screen update");
+            }
+        }
+        assertTrue(condition.call(), failureMessage);
     }
 
     private static void refreshAndAwait(BaselineScreenHandles handles) throws Exception {
@@ -488,13 +869,43 @@ class DesktopScreenNavigationTest {
             Label statusBadge,
             Label baselinePathValue,
             Label backupStatusValue,
+            Label backupPathValue,
             Label protectedFilesValue,
             Label monitoredDirectoryValue,
             Label recoveryInfo,
             Label errorLabel,
+            Label baselineExistsInfo,
             ProgressIndicator loadingIndicator,
             Button refreshButton,
+            Button createBaselineButton,
             AtomicBoolean updatesOnFxThread) {
+    }
+
+    private record FileScannerScreenHandles(
+            FileScannerController controller,
+            Button scanNowButton,
+            Button refreshResultsButton,
+            TextField searchField,
+            ComboBox<String> statusFilter,
+            TableView<FileScanResult> resultsTable,
+            Label statusLabel,
+            Label errorLabel,
+            ProgressIndicator progress) {
+    }
+
+    private record FileMonitoringScreenHandles(
+            FileMonitoringController controller,
+            Label statusValue,
+            Label rootValue,
+            Label processedFilesValue,
+            Label lastChangeValue,
+            Label errorLabel,
+            Label emptyStateLabel,
+            Button startButton,
+            Button stopButton,
+            Button refreshButton,
+            ProgressIndicator progress,
+            TableView<FileEventRecord> eventsTable) {
     }
 
     private record ShellHandles(

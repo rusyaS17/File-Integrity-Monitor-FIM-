@@ -1,15 +1,16 @@
 package kz.kaznaru.fim.database;
 
-import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 
 public record FileEventRecord(
         long id,
-        long monitoredFileId,
+        Long monitoredFileId,
         String monitorRoot,
         String filePath,
-        FileStatus eventType,
+        EventType eventType,
         String oldHash,
         String newHash,
         String details,
         String occurredAtUtc) {
+
 }

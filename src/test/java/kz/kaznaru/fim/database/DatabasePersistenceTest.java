@@ -5,6 +5,7 @@ import kz.kaznaru.fim.core.DirectoryScanner;
 import kz.kaznaru.fim.core.HashCalculator;
 import kz.kaznaru.fim.model.FileScanResult;
 import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 import kz.kaznaru.fim.model.ScanReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -146,7 +147,7 @@ class DatabasePersistenceTest {
                 Long.MAX_VALUE,
                 "root",
                 "root\\missing.txt",
-                FileStatus.NEW,
+                EventType.NEW,
                 null,
                 "d".repeat(64),
                 "missing file row",
@@ -188,9 +189,9 @@ class DatabasePersistenceTest {
 
         List<FileEventRecord> events = eventRepository.findAll();
         assertEquals(5, events.size());
-        assertEquals(EnumSet.allOf(FileStatus.class),
+        assertEquals(EnumSet.of(EventType.NEW, EventType.DELETED, EventType.ERROR),
                 events.stream().map(FileEventRecord::eventType)
-                        .collect(Collectors.toCollection(() -> EnumSet.noneOf(FileStatus.class))));
+                        .collect(Collectors.toCollection(() -> EnumSet.noneOf(EventType.class))));
         assertTrue(events.stream().allMatch(event -> event.occurredAtUtc().endsWith("Z")));
         assertEquals(1, eventRepository.findByPath(root.toString(), key(modified)).size());
         assertEquals(baseline.get(key(modified)),
@@ -226,7 +227,7 @@ class DatabasePersistenceTest {
 
         List<FileEventRecord> events =
                 eventRepository.findByPath(root.toString(), key(newFile));
-        assertEquals(List.of(FileStatus.NEW, FileStatus.DELETED),
+        assertEquals(List.of(EventType.NEW, EventType.DELETED),
                 events.stream().map(FileEventRecord::eventType).toList());
         assertEquals(FileStatus.DELETED,
                 fileRepository.findByPath(root.toString(), key(newFile))

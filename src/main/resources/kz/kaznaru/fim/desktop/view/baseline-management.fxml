@@ -22,7 +22,7 @@
             <VBox spacing="6.0" HBox.hgrow="ALWAYS">
                 <Label text="TRUSTED STATE" styleClass="page-eyebrow"/>
                 <Label text="Baseline Management" styleClass="page-title"/>
-                <Label text="Read-only view of the configured baseline and its recovery state."
+                <Label text="Review the trusted baseline or create it once when none exists."
                        wrapText="true" styleClass="page-subtitle"/>
             </VBox>
             <ProgressIndicator fx:id="loadingIndicator"
@@ -30,15 +30,32 @@
                                maxWidth="22.0" maxHeight="22.0"
                                visible="false" managed="false"
                                styleClass="compact-progress"/>
-            <Button fx:id="refreshButton"
-                    text="Refresh"
-                    onAction="#refreshStatus"
-                    styleClass="action-button secondary-action"/>
+            <VBox alignment="CENTER_RIGHT" spacing="8.0">
+                <HBox alignment="CENTER_RIGHT" spacing="8.0">
+                    <Button fx:id="createBaselineButton"
+                            text="Create Initial Baseline"
+                            onAction="#createInitialBaseline"
+                            disable="true"
+                            styleClass="action-button primary-action"/>
+                    <Button fx:id="refreshButton"
+                            text="Refresh"
+                            onAction="#refreshStatus"
+                            styleClass="action-button secondary-action"/>
+                </HBox>
+                <Label fx:id="baselineExistsInfo"
+                       text="Baseline already exists. Existing baseline is protected from overwrite."
+                       visible="false" managed="false"
+                       wrapText="true" maxWidth="420.0"
+                       styleClass="baseline-protected-info"/>
+            </VBox>
         </HBox>
 
         <Label fx:id="errorLabel"
                visible="false" managed="false"
                wrapText="true" styleClass="error-banner"/>
+        <Label fx:id="creationInfo"
+               visible="false" managed="false"
+               wrapText="true" styleClass="baseline-success-info"/>
 
         <HBox alignment="CENTER_LEFT" spacing="16.0"
               styleClass="dashboard-panel baseline-status-panel">
@@ -73,6 +90,8 @@
                     <VBox spacing="8.0" GridPane.columnIndex="1" GridPane.rowIndex="0">
                         <Label text="BACKUP FILE" styleClass="panel-caption"/>
                         <Label fx:id="backupStatusValue" styleClass="baseline-data-value"/>
+                        <Label fx:id="backupPathValue"
+                               wrapText="true" styleClass="path-value baseline-data-value"/>
                     </VBox>
                     <VBox spacing="8.0" GridPane.columnIndex="0" GridPane.rowIndex="1">
                         <Label text="PROTECTED FILES" styleClass="panel-caption"/>

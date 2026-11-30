@@ -47,6 +47,17 @@ public final class BackgroundTaskService implements AutoCloseable {
     }
 
     public <T> TaskHandle<T> submit(Callable<T> operation) {
+        return submit(operation, false);
+    }
+
+    /**
+     * Submits an operation and throws immediately if the bounded queue rejects it.
+     */
+    public <T> TaskHandle<T> submitOrThrow(Callable<T> operation) {
+        return submit(operation, true);
+    }
+
+    private <T> TaskHandle<T> submit(Callable<T> operation, boolean throwOnRejection) {
         Objects.requireNonNull(operation, "operation");
         CompletingFutureTask<T> task = new CompletingFutureTask<>(operation);
         TaskHandle<T> handle = new TaskHandle<>(task, task.completion(), executor);
@@ -54,6 +65,9 @@ public final class BackgroundTaskService implements AutoCloseable {
             executor.execute(task);
         } catch (RejectedExecutionException exception) {
             task.reject(exception);
+            if (throwOnRejection) {
+                throw exception;
+            }
         }
         return handle;
     }

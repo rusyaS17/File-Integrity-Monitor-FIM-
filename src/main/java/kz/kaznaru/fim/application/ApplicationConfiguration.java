@@ -17,6 +17,9 @@ public final class ApplicationConfiguration {
             "fim.reconciliation-interval-ms";
     public static final String RECONCILIATION_INTERVAL_ENVIRONMENT =
             "FIM_RECONCILIATION_INTERVAL_MS";
+    public static final String API_PORT_PROPERTY = "fim.api.port";
+    public static final String API_PORT_ENVIRONMENT = "FIM_API_PORT";
+    public static final int DEFAULT_API_PORT = 8080;
     public static final Duration DEFAULT_WATCH_DEBOUNCE = Duration.ofMillis(250);
     public static final Duration DEFAULT_RECONCILIATION_INTERVAL = Duration.ofSeconds(30);
 
@@ -24,19 +27,24 @@ public final class ApplicationConfiguration {
     private final Path monitoredDirectory;
     private final Path baselineFile;
     private final Path databaseFile;
+    private final Path backupsDirectory;
     private final Duration watchDebounceDuration;
     private final Duration reconciliationInterval;
+    private final int apiPort;
 
     private ApplicationConfiguration(
             Path applicationDirectory,
             Duration watchDebounceDuration,
-            Duration reconciliationInterval) {
+            Duration reconciliationInterval,
+            int apiPort) {
         this.applicationDirectory = applicationDirectory.toAbsolutePath().normalize();
         this.monitoredDirectory = this.applicationDirectory.resolve("monitored").normalize();
         this.baselineFile = this.applicationDirectory.resolve("baseline.txt").normalize();
         this.databaseFile = this.applicationDirectory.resolve("fim.db").normalize();
+        this.backupsDirectory = this.applicationDirectory.resolve("backups").normalize();
         this.watchDebounceDuration = watchDebounceDuration;
         this.reconciliationInterval = reconciliationInterval;
+        this.apiPort = apiPort;
     }
 
     public static ApplicationConfiguration forDirectory(Path directory) {
@@ -45,13 +53,23 @@ public final class ApplicationConfiguration {
                         DEFAULT_WATCH_DEBOUNCE),
                 configuredDuration(RECONCILIATION_INTERVAL_PROPERTY,
                         RECONCILIATION_INTERVAL_ENVIRONMENT,
-                        DEFAULT_RECONCILIATION_INTERVAL));
+                        DEFAULT_RECONCILIATION_INTERVAL),
+                configuredPort());
     }
 
     public static ApplicationConfiguration forDirectory(
             Path directory,
             Duration watchDebounceDuration,
             Duration reconciliationInterval) {
+        return forDirectory(directory, watchDebounceDuration, reconciliationInterval,
+                configuredPort());
+    }
+
+    public static ApplicationConfiguration forDirectory(
+            Path directory,
+            Duration watchDebounceDuration,
+            Duration reconciliationInterval,
+            int apiPort) {
         if (directory == null) {
             throw new IllegalArgumentException("Application directory must not be null");
         }
@@ -63,8 +81,11 @@ public final class ApplicationConfiguration {
                 || reconciliationInterval.isNegative()) {
             throw new IllegalArgumentException("Reconciliation interval must be positive");
         }
+        if (apiPort < 0 || apiPort > 65535) {
+            throw new IllegalArgumentException("API port must be between 0 and 65535");
+        }
         return new ApplicationConfiguration(
-                directory, watchDebounceDuration, reconciliationInterval);
+                directory, watchDebounceDuration, reconciliationInterval, apiPort);
     }
 
     public static ApplicationConfiguration defaults() {
@@ -108,12 +129,42 @@ public final class ApplicationConfiguration {
         return databaseFile;
     }
 
+    public Path backupsDirectory() {
+        return backupsDirectory;
+    }
+
     public Duration watchDebounceDuration() {
         return watchDebounceDuration;
     }
 
     public Duration reconciliationInterval() {
         return reconciliationInterval;
+    }
+
+    public int apiPort() {
+        return apiPort;
+    }
+
+    private static int configuredPort() {
+        String value = System.getProperty(API_PORT_PROPERTY);
+        if (value == null || value.isBlank()) {
+            value = System.getenv(API_PORT_ENVIRONMENT);
+        }
+        if (value == null || value.isBlank()) {
+            return DEFAULT_API_PORT;
+        }
+        try {
+            int port = Integer.parseInt(value);
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException(
+                        "API port must be between 0 and 65535: " + value);
+            }
+            return port;
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException(
+                    "Invalid port value for " + API_PORT_PROPERTY + ": " + value,
+                    exception);
+        }
     }
 
     private static Duration configuredDuration(

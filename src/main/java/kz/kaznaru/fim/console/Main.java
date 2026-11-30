@@ -1,10 +1,12 @@
 package kz.kaznaru.fim.console;
 
 import kz.kaznaru.fim.application.ApplicationConfiguration;
+import kz.kaznaru.fim.application.BaselineCreationService;
 import kz.kaznaru.fim.application.EventProcessor;
 import kz.kaznaru.fim.application.MonitoringService;
 import kz.kaznaru.fim.application.ScanPersistenceService;
 import kz.kaznaru.fim.core.BaselineManager;
+import kz.kaznaru.fim.core.BaselineFileTransaction;
 import kz.kaznaru.fim.core.DirectoryScanner;
 import kz.kaznaru.fim.database.DatabaseManager;
 import kz.kaznaru.fim.model.FileScanResult;
@@ -15,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 
 public class Main {
@@ -24,6 +27,16 @@ public class Main {
             ApplicationConfiguration configuration = ApplicationConfiguration.defaults();
             Path monitoredFolder = configuration.monitoredDirectory();
             Path baselineFile = configuration.baselineFile();
+            String command = args.length == 0
+                    ? "scan"
+                    : args[0].toLowerCase(Locale.ROOT);
+            if (!command.equals("init") && !command.equals("scan")
+                    && !command.equals("monitor")) {
+                throw new IllegalArgumentException(
+                        "Unknown command. Use: init, scan, or monitor");
+            }
+
+            requireNoUnfinishedBaselineTransaction(baselineFile);
 
             Files.createDirectories(monitoredFolder);
             DatabaseManager databaseManager = new DatabaseManager(configuration.databaseFile());
@@ -31,7 +44,6 @@ public class Main {
             ScanPersistenceService persistenceService =
                     new ScanPersistenceService(databaseManager);
             BaselineManager baselineManager = new BaselineManager();
-            String command = args.length == 0 ? "scan" : args[0].toLowerCase();
 
             System.out.println("========================================");
             System.out.println("       FILE INTEGRITY MONITOR");
@@ -39,9 +51,8 @@ public class Main {
             System.out.println("Monitored folder: " + monitoredFolder.toAbsolutePath());
 
             if (command.equals("init")) {
-                baselineManager.createBaseline(monitoredFolder);
-                baselineManager.saveBaselineToFile(baselineFile);
-                persistInitialScan(monitoredFolder, baselineManager, persistenceService);
+                createInitialBaseline(
+                        configuration, baselineManager, monitoredFolder, persistenceService);
                 System.out.println("BASELINE CREATED SUCCESSFULLY");
                 System.out.println("Files recorded: " + baselineManager.getBaselineEntries().size());
                 System.out.println("Run the application again to scan for changes.");
@@ -54,25 +65,14 @@ public class Main {
                 return;
             }
 
-            if (!command.equals("scan")) {
-                System.out.println("Unknown command. Use: init, scan, or monitor");
-                return;
-            }
-
-            if (!Files.exists(baselineFile)) {
-                baselineManager.createBaseline(monitoredFolder);
-                baselineManager.saveBaselineToFile(baselineFile);
-                persistInitialScan(monitoredFolder, baselineManager, persistenceService);
+            if (!loadExistingBaseline(baselineManager, baselineFile, monitoredFolder)) {
+                createInitialBaseline(
+                        configuration, baselineManager, monitoredFolder, persistenceService);
                 System.out.println("No baseline was found. A new baseline has been created.");
                 System.out.println("Change or add a file in the monitored folder, then run again.");
                 return;
             }
 
-            baselineManager.loadBaselineFromFile(baselineFile, monitoredFolder);
-            if (baselineManager.wasRecoveredFromBackup()) {
-                System.out.println("WARNING: The primary baseline was invalid or missing.");
-                System.out.println("Recovered and restored a valid baseline backup.");
-            }
             DirectoryScanner scanner = new DirectoryScanner();
             ScanReport report = scanner.scan(monitoredFolder,
                     baselineManager.getBaselineEntries());
@@ -81,6 +81,7 @@ public class Main {
 
         } catch (Exception exception) {
             System.err.println("ERROR: " + exception.getMessage());
+            throw new IllegalStateException("FIM console command failed", exception);
         }
     }
 
@@ -93,6 +94,29 @@ public class Main {
         persistenceService.persist(monitoredFolder, report);
     }
 
+    private static void createInitialBaseline(
+            ApplicationConfiguration configuration,
+            BaselineManager baselineManager,
+            Path monitoredFolder,
+            ScanPersistenceService persistenceService) throws IOException, SQLException {
+        new BaselineCreationService(configuration, baselineManager).createInitialBaseline();
+        persistInitialScan(monitoredFolder, baselineManager, persistenceService);
+    }
+
+    private static void requireNoUnfinishedBaselineTransaction(Path baselineFile)
+            throws IOException {
+        BaselineFileTransaction.RecoveryInspection inspection =
+                new BaselineFileTransaction().inspectRecovery(baselineFile);
+        if (inspection.status() != BaselineFileTransaction.RecoveryStatus.NONE) {
+            throw new IOException("Unfinished baseline transaction detected ("
+                    + inspection.status() + "). " + inspection.detail()
+                    + " Journal: " + inspection.journalFile()
+                    + "; artifacts: " + inspection.artifacts()
+                    + ". Preserve these files and invoke BaselineFileTransaction.recover() "
+                    + "explicitly before restarting.");
+        }
+    }
+
     private static void monitor(
             Path monitoredFolder,
             Path baselineFile,
@@ -100,15 +124,9 @@ public class Main {
             ScanPersistenceService persistenceService,
             ApplicationConfiguration configuration)
             throws IOException, SQLException, InterruptedException {
-        if (Files.exists(baselineFile)) {
-            baselineManager.loadBaselineFromFile(baselineFile, monitoredFolder);
-            if (baselineManager.wasRecoveredFromBackup()) {
-                System.out.println("WARNING: Recovered the baseline from its backup.");
-            }
-        } else {
-            baselineManager.createBaseline(monitoredFolder);
-            baselineManager.saveBaselineToFile(baselineFile);
-            persistInitialScan(monitoredFolder, baselineManager, persistenceService);
+        if (!loadExistingBaseline(baselineManager, baselineFile, monitoredFolder)) {
+            createInitialBaseline(
+                    configuration, baselineManager, monitoredFolder, persistenceService);
             System.out.println("No baseline was found. A new baseline has been created.");
         }
 
@@ -145,6 +163,17 @@ public class Main {
         }
     }
 
+    private static boolean loadExistingBaseline(
+            BaselineManager baselineManager, Path baselineFile, Path monitoredFolder)
+            throws IOException {
+        boolean loaded = baselineManager.loadBaselineIfPresent(baselineFile, monitoredFolder);
+        if (loaded && baselineManager.wasRecoveredFromBackup()) {
+            System.out.println("WARNING: The primary baseline was invalid or missing.");
+            System.out.println("Recovered and restored a valid baseline backup.");
+        }
+        return loaded;
+    }
+
     private static void printReport(ScanReport report) {
         System.out.println("SCAN REPORT");
         System.out.println("----------------------------------------");
@@ -167,6 +196,7 @@ public class Main {
         System.out.println("ERROR:    " + report.count(FileStatus.ERROR));
         System.out.println("========================================");
         System.out.println("Note: baseline is not changed during a scan.");
-        System.out.println("Use 'init' only when you intentionally want a new baseline.");
+        System.out.println(
+                "Use 'init' only to create the initial baseline when no baseline or backup exists.");
     }
 }

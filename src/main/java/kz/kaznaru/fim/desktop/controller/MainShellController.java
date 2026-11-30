@@ -51,6 +51,8 @@ public final class MainShellController {
     @FXML
     private Button baselineButton;
     @FXML
+    private Button backupRecoveryButton;
+    @FXML
     private Button settingsButton;
     @FXML
     private Label systemStatusValue;
@@ -97,6 +99,7 @@ public final class MainShellController {
                         NavigationDestination.FILE_SCANNER, scannerButton,
                         NavigationDestination.EVENT_HISTORY, historyButton,
                         NavigationDestination.BASELINE_MANAGEMENT, baselineButton,
+                        NavigationDestination.BACKUP_RECOVERY, backupRecoveryButton,
                         NavigationDestination.SETTINGS, settingsButton),
                 this::navigateTo);
         navigationController.initialize();
@@ -172,8 +175,9 @@ public final class MainShellController {
         if (disposed) {
             return;
         }
-        monitoringErrorActive |= monitoringError;
         boolean running = serviceContext.monitoringService().isRunning();
+        monitoringErrorActive = monitoringError
+                || serviceContext.monitoringService().lastFailure() != null;
         monitoringStatusValue.setText(
                 monitoringErrorActive ? "ATTENTION" : running ? "RUNNING" : "STOPPED");
         setIndicatorState(

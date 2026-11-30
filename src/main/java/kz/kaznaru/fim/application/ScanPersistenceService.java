@@ -7,6 +7,7 @@ import kz.kaznaru.fim.database.FileRepository;
 import kz.kaznaru.fim.database.MonitoredFileRecord;
 import kz.kaznaru.fim.model.FileScanResult;
 import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 import kz.kaznaru.fim.model.ScanReport;
 
 import java.nio.file.Path;
@@ -85,13 +86,14 @@ public final class ScanPersistenceService {
                         now);
                 long fileId = fileRepository.save(connection, current);
 
-                if (isChanged(previous, observation)) {
+                EventType eventType = eventType(previous, observation);
+                if (eventType != null) {
                     eventRepository.save(connection, new FileEventRecord(
                             0,
                             fileId,
                             root,
                             path,
-                            observation.status(),
+                            eventType,
                             previous == null
                                     ? observation.baselineSha256Hash()
                                     : previous.sha256Hash(),
@@ -116,12 +118,27 @@ public final class ScanPersistenceService {
         }
     }
 
-    private boolean isChanged(MonitoredFileRecord previous, FileScanResult current) {
-        return previous == null
-                || previous.status() != current.status()
-                || !Objects.equals(previous.details(), current.details())
-                || (current.sha256Hash() != null
-                    && !Objects.equals(previous.sha256Hash(), current.sha256Hash()));
+    private EventType eventType(MonitoredFileRecord previous, FileScanResult current) {
+        if (current.status() == FileStatus.ERROR) {
+            if (previous == null || previous.status() != FileStatus.ERROR
+                    || !Objects.equals(previous.details(), current.details())) {
+                return EventType.ERROR;
+            }
+            return null;
+        }
+        if (current.status() == FileStatus.DELETED) {
+            return previous == null || previous.status() != FileStatus.DELETED
+                    ? EventType.DELETED
+                    : null;
+        }
+        if (previous == null || previous.status() == FileStatus.DELETED) {
+            return EventType.NEW;
+        }
+        if (current.sha256Hash() != null
+                && !Objects.equals(previous.sha256Hash(), current.sha256Hash())) {
+            return EventType.MODIFIED;
+        }
+        return null;
     }
 
     private String normalize(Path path) {

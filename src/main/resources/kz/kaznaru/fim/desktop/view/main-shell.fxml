@@ -50,13 +50,13 @@
                                     </HBox>
                                 </graphic>
                             </Button>
-                            <Button fx:id="monitoringButton" styleClass="nav-button">
+                            <Button fx:id="monitoringButton"
+                                    styleClass="nav-button"
+                                    accessibleText="File Monitoring">
                                 <graphic>
                                     <HBox alignment="CENTER_LEFT" spacing="12.0">
                                         <Label text="◉" styleClass="nav-icon"/>
                                         <Label text="File Monitoring" styleClass="nav-label"/>
-                                        <Region HBox.hgrow="ALWAYS"/>
-                                        <Label text="SOON" styleClass="coming-soon"/>
                                     </HBox>
                                 </graphic>
                             </Button>
@@ -73,8 +73,6 @@
                                     <HBox alignment="CENTER_LEFT" spacing="12.0">
                                         <Label text="▤" styleClass="nav-icon"/>
                                         <Label text="Event History" styleClass="nav-label"/>
-                                        <Region HBox.hgrow="ALWAYS"/>
-                                        <Label text="SOON" styleClass="coming-soon"/>
                                     </HBox>
                                 </graphic>
                             </Button>
@@ -84,6 +82,14 @@
                                         <Label text="⬡" styleClass="nav-icon"/>
                                         <Label text="Baseline Management"
                                                styleClass="nav-label"/>
+                                    </HBox>
+                                </graphic>
+                            </Button>
+                            <Button fx:id="backupRecoveryButton" styleClass="nav-button">
+                                <graphic>
+                                    <HBox alignment="CENTER_LEFT" spacing="12.0">
+                                        <Label text="↺" styleClass="nav-icon"/>
+                                        <Label text="Backup &amp; Recovery" styleClass="nav-label"/>
                                     </HBox>
                                 </graphic>
                             </Button>
@@ -98,7 +104,6 @@
                                     <Label text="⚙" styleClass="nav-icon"/>
                                     <Label text="Settings" styleClass="nav-label"/>
                                     <Region HBox.hgrow="ALWAYS"/>
-                                    <Label text="SOON" styleClass="coming-soon"/>
                                 </HBox>
                             </graphic>
                         </Button>

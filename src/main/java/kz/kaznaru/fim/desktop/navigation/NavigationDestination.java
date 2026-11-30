@@ -3,11 +3,12 @@ package kz.kaznaru.fim.desktop.navigation;
 /** Destinations shown in the desktop shell navigation. */
 public enum NavigationDestination {
     DASHBOARD("Dashboard", true),
-    FILE_MONITORING("File Monitoring", false),
+    FILE_MONITORING("File Monitoring", true),
     FILE_SCANNER("File Scanner", true),
-    EVENT_HISTORY("Event History", false),
+    EVENT_HISTORY("Event History", true),
     BASELINE_MANAGEMENT("Baseline Management", true),
-    SETTINGS("Settings", false);
+    BACKUP_RECOVERY("Backup & Recovery", true),
+    SETTINGS("Settings", true);
 
     private final String label;
     private final boolean available;

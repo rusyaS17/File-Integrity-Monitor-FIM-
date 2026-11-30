@@ -7,8 +7,9 @@ public record ActivityChartPoint(String localTimeLabel, long eventCount) {
 
     public ActivityChartPoint {
         Objects.requireNonNull(localTimeLabel, "localTimeLabel");
-        if (localTimeLabel.isBlank() || eventCount <= 0) {
-            throw new IllegalArgumentException("Chart points must represent persisted events");
+        if (localTimeLabel.isBlank() || eventCount < 0) {
+            throw new IllegalArgumentException(
+                    "Chart points must have a non-negative event count");
         }
     }
 }

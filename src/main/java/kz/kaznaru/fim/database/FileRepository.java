@@ -29,11 +29,34 @@ public final class FileRepository {
                 connection -> findByPath(connection, monitorRoot, filePath));
     }
 
+    public Optional<MonitoredFileRecord> findById(long id, String monitorRoot)
+            throws SQLException {
+        return databaseManager.withConnection(
+                connection -> findById(connection, id, monitorRoot));
+    }
+
     public List<MonitoredFileRecord> findByRoot(String monitorRoot) throws SQLException {
         return databaseManager.withConnection(connection -> findByRoot(connection, monitorRoot));
     }
 
+    public List<MonitoredFileRecord> findByRoot(
+            String monitorRoot,
+            int limit,
+            int offset,
+            Optional<FileStatus> statusFilter) throws SQLException {
+        return databaseManager.withConnection(
+                connection -> findByRoot(connection, monitorRoot, limit, offset, statusFilter));
+    }
+
     public FileStatusCounts getStatusCountsByRoot(String monitorRoot) throws SQLException {
+        Objects.requireNonNull(monitorRoot, "monitorRoot");
+        return databaseManager.withConnection(
+                connection -> getStatusCountsByRoot(connection, monitorRoot));
+    }
+
+    public FileStatusCounts getStatusCountsByRoot(
+            Connection connection, String monitorRoot) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
         Objects.requireNonNull(monitorRoot, "monitorRoot");
         String sql = """
                 SELECT status, COUNT(*) AS status_count
@@ -42,8 +65,7 @@ public final class FileRepository {
                 GROUP BY status
                 """;
         Map<FileStatus, Long> counts = new EnumMap<>(FileStatus.class);
-        try (Connection connection = databaseManager.openConnection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, monitorRoot);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
@@ -89,6 +111,24 @@ public final class FileRepository {
         }
     }
 
+    public Optional<MonitoredFileRecord> findById(
+            Connection connection, long id, String monitorRoot) throws SQLException {
+        String sql = """
+                SELECT id, monitor_root, file_path, sha256_hash, status, details, last_seen_utc
+                FROM monitored_files
+                WHERE id = ? AND monitor_root = ?
+                """;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, id);
+            statement.setString(2, monitorRoot);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next()
+                        ? Optional.of(mapRecord(resultSet))
+                        : Optional.empty();
+            }
+        }
+    }
+
     public List<MonitoredFileRecord> findByRoot(Connection connection, String monitorRoot)
             throws SQLException {
         String sql = """
@@ -107,6 +147,48 @@ public final class FileRepository {
             }
         }
         return records;
+    }
+
+    public List<MonitoredFileRecord> findByRoot(
+            Connection connection,
+            String monitorRoot,
+            int limit,
+            int offset,
+            Optional<FileStatus> statusFilter) throws SQLException {
+        Objects.requireNonNull(monitorRoot, "monitorRoot");
+        Objects.requireNonNull(statusFilter, "statusFilter");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must not be negative");
+        }
+
+        String statusClause = statusFilter.isPresent() ? " AND status = ?" : "";
+        String sql = """
+                SELECT id, monitor_root, file_path, sha256_hash, status, details, last_seen_utc
+                FROM monitored_files
+                WHERE monitor_root = ?
+                """ + statusClause + """
+                ORDER BY file_path
+                LIMIT ? OFFSET ?
+                """;
+        List<MonitoredFileRecord> records = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int parameterIndex = 1;
+            statement.setString(parameterIndex++, monitorRoot);
+            if (statusFilter.isPresent()) {
+                statement.setString(parameterIndex++, statusFilter.orElseThrow().name());
+            }
+            statement.setInt(parameterIndex++, limit);
+            statement.setInt(parameterIndex, offset);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    records.add(mapRecord(resultSet));
+                }
+            }
+        }
+        return List.copyOf(records);
     }
 
     public long save(Connection connection, MonitoredFileRecord file) throws SQLException {

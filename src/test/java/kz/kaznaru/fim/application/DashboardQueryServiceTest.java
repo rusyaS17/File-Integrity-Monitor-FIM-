@@ -7,6 +7,7 @@ import kz.kaznaru.fim.database.FileRepository;
 import kz.kaznaru.fim.database.MonitoredFileRecord;
 import kz.kaznaru.fim.model.EventActivityBucket;
 import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.model.EventType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -53,10 +54,10 @@ class DashboardQueryServiceTest {
                     Instant.parse("2026-11-21T09:00:00Z").toString())));
         }
         Instant from = Instant.parse("2026-11-21T10:00:00Z");
-        saveEvent(fileIds.get(FileStatus.NEW), FileStatus.NEW, from, "first");
-        saveEvent(fileIds.get(FileStatus.MODIFIED), FileStatus.MODIFIED,
+        saveEvent(fileIds.get(FileStatus.NEW), EventType.NEW, from, "first");
+        saveEvent(fileIds.get(FileStatus.MODIFIED), EventType.MODIFIED,
                 from.plusSeconds(60), "second");
-        saveEvent(fileIds.get(FileStatus.DELETED), FileStatus.DELETED,
+        saveEvent(fileIds.get(FileStatus.DELETED), EventType.DELETED,
                 from.plusSeconds(120), "latest-deleted");
 
         DashboardSnapshot snapshot = queryService.query(
@@ -82,9 +83,9 @@ class DashboardQueryServiceTest {
         assertEquals(1, snapshot.recentEvents().size());
         assertEquals("latest-deleted", snapshot.recentEvents().get(0).details());
         assertEquals(3, snapshot.activityBuckets().size());
-        assertEquals(1, snapshot.activityBuckets().get(0).count(FileStatus.NEW));
-        assertEquals(1, snapshot.activityBuckets().get(1).count(FileStatus.MODIFIED));
-        assertEquals(1, snapshot.activityBuckets().get(2).count(FileStatus.DELETED));
+        assertEquals(1, snapshot.activityBuckets().get(0).count(EventType.NEW));
+        assertEquals(1, snapshot.activityBuckets().get(1).count(EventType.MODIFIED));
+        assertEquals(1, snapshot.activityBuckets().get(2).count(EventType.DELETED));
     }
 
     @Test
@@ -126,7 +127,7 @@ class DashboardQueryServiceTest {
     }
 
     private void saveEvent(
-            long fileId, FileStatus status, Instant occurredAt, String details)
+            long fileId, EventType status, Instant occurredAt, String details)
             throws Exception {
         eventRepository.save(new FileEventRecord(
                 0,

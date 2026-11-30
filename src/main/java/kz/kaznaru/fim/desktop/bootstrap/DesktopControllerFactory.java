@@ -1,8 +1,12 @@
 package kz.kaznaru.fim.desktop.bootstrap;
 
 import kz.kaznaru.fim.desktop.controller.BaselineManagementController;
+import kz.kaznaru.fim.desktop.controller.BackupRecoveryController;
 import kz.kaznaru.fim.desktop.controller.DashboardController;
+import kz.kaznaru.fim.desktop.controller.EventHistoryController;
+import kz.kaznaru.fim.desktop.controller.FileMonitoringController;
 import kz.kaznaru.fim.desktop.controller.FileScannerController;
+import kz.kaznaru.fim.desktop.controller.SettingsController;
 
 import java.util.Objects;
 
@@ -28,8 +32,20 @@ public final class DesktopControllerFactory {
         if (controllerType == FileScannerController.class) {
             return new FileScannerController(serviceContext);
         }
+        if (controllerType == FileMonitoringController.class) {
+            return new FileMonitoringController(serviceContext, monitoringStateChanged);
+        }
+        if (controllerType == EventHistoryController.class) {
+            return new EventHistoryController(serviceContext);
+        }
         if (controllerType == BaselineManagementController.class) {
             return new BaselineManagementController(serviceContext);
+        }
+        if (controllerType == BackupRecoveryController.class) {
+            return new BackupRecoveryController(serviceContext);
+        }
+        if (controllerType == SettingsController.class) {
+            return new SettingsController(serviceContext);
         }
         throw new IllegalArgumentException(
                 "Unsupported desktop screen controller: " + controllerType.getName());

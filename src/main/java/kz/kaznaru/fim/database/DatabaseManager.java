@@ -6,10 +6,13 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
 /** Creates SQLite connections and owns schema initialization and transactions. */
 public final class DatabaseManager {
+
+    private static final int CURRENT_SCHEMA_VERSION = 1;
 
     private static final String[] SCHEMA_STATEMENTS = {
             """
@@ -28,11 +31,13 @@ public final class DatabaseManager {
             """
             CREATE TABLE IF NOT EXISTS file_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                monitored_file_id INTEGER NOT NULL,
+                monitored_file_id INTEGER,
                 monitor_root TEXT NOT NULL,
                 file_path TEXT NOT NULL,
                 event_type TEXT NOT NULL CHECK (event_type IN
-                    ('SAFE', 'MODIFIED', 'NEW', 'DELETED', 'ERROR')),
+                    ('SAFE', 'MODIFIED', 'NEW', 'DELETED', 'ERROR',
+                     'BACKUP_CREATED', 'BACKUP_VERIFIED', 'BACKUP_FAILED',
+                     'FILE_RESTORED', 'RESTORE_FAILED')),
                 old_hash TEXT,
                 new_hash TEXT,
                 details TEXT,
@@ -75,13 +80,117 @@ public final class DatabaseManager {
         }
 
         inTransaction(connection -> {
-            for (String schemaStatement : SCHEMA_STATEMENTS) {
-                try (PreparedStatement statement = connection.prepareStatement(schemaStatement)) {
-                    statement.execute();
-                }
+            int schemaVersion = readUserVersion(connection);
+            if (schemaVersion > CURRENT_SCHEMA_VERSION) {
+                throw new SQLException("Database schema version " + schemaVersion
+                        + " is newer than this application supports ("
+                        + CURRENT_SCHEMA_VERSION + ")");
             }
+
+            execute(connection, SCHEMA_STATEMENTS[0]);
+            if (!tableExists(connection, "file_events")) {
+                execute(connection, SCHEMA_STATEMENTS[1]);
+            } else if (schemaVersion < CURRENT_SCHEMA_VERSION
+                    && !hasCurrentEventSchema(connection)) {
+                migrateFileEvents(connection);
+            } else if (schemaVersion == CURRENT_SCHEMA_VERSION
+                    && !hasCurrentEventSchema(connection)) {
+                throw new SQLException("Database schema version marker does not match "
+                        + "the file_events table definition");
+            }
+
+            for (String schemaStatement : SCHEMA_STATEMENTS) {
+                execute(connection, schemaStatement);
+            }
+            setUserVersion(connection, CURRENT_SCHEMA_VERSION);
             return null;
         });
+    }
+
+    private static void migrateFileEvents(Connection connection) throws SQLException {
+        execute(connection, """
+                CREATE TABLE file_events_migration (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    monitored_file_id INTEGER,
+                    monitor_root TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK (event_type IN
+                        ('SAFE', 'MODIFIED', 'NEW', 'DELETED', 'ERROR',
+                         'BACKUP_CREATED', 'BACKUP_VERIFIED', 'BACKUP_FAILED',
+                         'FILE_RESTORED', 'RESTORE_FAILED')),
+                    old_hash TEXT,
+                    new_hash TEXT,
+                    details TEXT,
+                    occurred_at_utc TEXT NOT NULL,
+                    FOREIGN KEY (monitored_file_id)
+                        REFERENCES monitored_files(id) ON DELETE CASCADE
+                )
+                """);
+        execute(connection, """
+                INSERT INTO file_events_migration
+                    (id, monitored_file_id, monitor_root, file_path, event_type,
+                     old_hash, new_hash, details, occurred_at_utc)
+                SELECT id, monitored_file_id, monitor_root, file_path, event_type,
+                       old_hash, new_hash, details, occurred_at_utc
+                FROM file_events
+                """);
+        execute(connection, "DROP TABLE file_events");
+        execute(connection, "ALTER TABLE file_events_migration RENAME TO file_events");
+    }
+
+    private static boolean hasCurrentEventSchema(Connection connection) throws SQLException {
+        String tableSql;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'file_events'");
+             ResultSet resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return false;
+            }
+            tableSql = resultSet.getString("sql");
+        }
+        if (tableSql == null || !tableSql.contains("BACKUP_CREATED")
+                || !tableSql.contains("RESTORE_FAILED")) {
+            return false;
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "PRAGMA table_info(file_events)");
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                if ("monitored_file_id".equals(resultSet.getString("name"))) {
+                    return resultSet.getInt("notnull") == 0;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean tableExists(Connection connection, String tableName)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")) {
+            statement.setString(1, tableName);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next();
+            }
+        }
+    }
+
+    private static int readUserVersion(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("PRAGMA user_version");
+             ResultSet resultSet = statement.executeQuery()) {
+            return resultSet.next() ? resultSet.getInt(1) : 0;
+        }
+    }
+
+    private static void setUserVersion(Connection connection, int version) throws SQLException {
+        execute(connection, "PRAGMA user_version = " + version);
+    }
+
+    private static void execute(Connection connection, String sql) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.execute();
+        }
     }
 
     public Connection openConnection() throws SQLException {
