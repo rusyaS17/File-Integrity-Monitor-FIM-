@@ -747,6 +747,26 @@
     -fx-text-fill: #65E2F3;
 }
 
+.baseline-status-legacy-unverified {
+    -fx-background-color: #3D3020;
+    -fx-text-fill: #FFC06A;
+}
+
+.baseline-status-integrity-error {
+    -fx-background-color: #402426;
+    -fx-text-fill: #FF8585;
+}
+
+.baseline-integrity-warning {
+    -fx-background-color: rgba(83, 36, 38, 0.55);
+    -fx-background-radius: 7;
+    -fx-border-color: rgba(190, 79, 84, 0.55);
+    -fx-border-radius: 7;
+    -fx-padding: 10 12;
+    -fx-text-fill: #FF9B9B;
+    -fx-font-size: 11px;
+}
+
 .baseline-data-value {
     -fx-text-fill: #D6E4E2;
     -fx-font-size: 12px;

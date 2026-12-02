@@ -102,7 +102,7 @@ public final class BackupRecoveryController implements DisposableScreenControlle
         runTask(serviceContext.createBackupAsync(), "Creating and verifying backup files...",
                 (manifest, failure) -> {
                     if (failure != null) {
-                        showError("Backup creation failed: " + describeFailure(failure));
+                        showError(describeBackupCreationFailure(failure));
                         return;
                     }
                     refreshBackups();
@@ -465,6 +465,32 @@ public final class BackupRecoveryController implements DisposableScreenControlle
         }
         return failure.getMessage() == null || failure.getMessage().isBlank()
                 ? failure.getClass().getSimpleName() : failure.getMessage();
+    }
+
+    private String describeBackupCreationFailure(Throwable failure) {
+        String detail = describeFailure(failure);
+        if (detail.startsWith("Protected file differs from Baseline:")) {
+            String filePath = detail.substring("Protected file differs from Baseline:".length())
+                    .trim();
+            return "Backup blocked: a protected file does not match the authenticated Baseline. "
+                    + "No backup was created. Restore the file from a verified Backup or review "
+                    + "the change before retrying. File: " + filePath;
+        }
+        if (detail.startsWith("Baseline integrity validation failed")
+                || detail.startsWith("Trusted Baseline operations are blocked")) {
+            return "Backup blocked because Baseline authentication failed. No backup was created. "
+                    + "Check the Baseline signature and key before retrying. Details: "
+                    + describeFailure(rootCause(failure));
+        }
+        return "Backup creation failed: " + detail;
+    }
+
+    private Throwable rootCause(Throwable failure) {
+        Throwable cause = failure;
+        while (cause != null && cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     private void runOnFxThread(Runnable action) {

@@ -8,9 +8,12 @@ import kz.kaznaru.fim.application.DashboardSnapshot;
 import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.database.DatabaseManager;
 import kz.kaznaru.fim.database.FileRepository;
+import kz.kaznaru.fim.database.EventRepository;
 import kz.kaznaru.fim.desktop.controller.MainShellController;
 import kz.kaznaru.fim.desktop.controller.BackupRecoveryController;
 import kz.kaznaru.fim.model.FileStatus;
+import kz.kaznaru.fim.security.BaselineHmacService;
+import kz.kaznaru.fim.security.BaselineKeyStore;
 import javafx.fxml.FXML;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,7 +43,7 @@ class DesktopServiceContextTest {
     void initializesExistingServicesAndDatabaseWithoutCreatingBaseline() throws Exception {
         ApplicationConfiguration configuration = configuration();
 
-        DesktopServiceContext context = new DesktopServiceContext(configuration);
+        DesktopServiceContext context = newContext(configuration);
         try {
             assertEquals(configuration, context.configuration());
             assertTrue(Files.isDirectory(configuration.monitoredDirectory()));
@@ -76,9 +79,10 @@ class DesktopServiceContextTest {
         BaselineManager baselineManager = new BaselineManager();
         baselineManager.createBaseline(configuration.monitoredDirectory());
         baselineManager.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
         byte[] baselineBefore = Files.readAllBytes(configuration.baselineFile());
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             assertEquals(baselineManager.getBaselineEntries(),
                     context.baselineManager().getBaselineEntries());
             assertEquals(baselineManager.getBaselineEntries(),
@@ -89,7 +93,142 @@ class DesktopServiceContextTest {
     }
 
     @Test
-    void restoresBackupWhenPrimaryBaselineIsMissing() throws Exception {
+    void blocksUnsignedBaselineAndExplicitlyMigratesItWithoutRewritingIt() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Files.writeString(configuration.monitoredDirectory().resolve("sample.txt"), "trusted");
+        BaselineManager writer = new BaselineManager();
+        writer.createBaseline(configuration.monitoredDirectory());
+        writer.saveBaselineToFile(configuration.baselineFile());
+        byte[] baselineBefore = Files.readAllBytes(configuration.baselineFile());
+
+        try (DesktopServiceContext context = newContext(configuration)) {
+            assertEquals(BaselineStatus.State.LEGACY_UNVERIFIED,
+                    context.baselineStatus().state());
+            assertTrue(context.baselineManager().getBaselineEntries().isEmpty());
+            assertFalse(context.baselineRuntimeCoordinator().integrityTrusted());
+            assertThrows(ExecutionException.class, () -> context.scanAsync()
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+
+            var events = new EventRepository(context.databaseManager())
+                    .findRecentIntegrityByRoot(
+                            configuration.monitoredDirectory().toString(), 10);
+            assertTrue(events.stream().anyMatch(event -> event.details() != null
+                    && event.details().startsWith("SECURITY: Baseline authentication failed")));
+
+            var result = context.migrateUnsignedBaselineAsync()
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertEquals(BaselineStatus.State.ACTIVE, result.status().state());
+            assertTrue(context.baselineRuntimeCoordinator().integrityTrusted());
+            assertArrayEquals(baselineBefore, Files.readAllBytes(configuration.baselineFile()));
+            assertTrue(Files.isRegularFile(configuration.baselineFile()
+                    .resolveSibling("baseline.txt.hmac")));
+            assertEquals(1, context.scanAsync().completion().toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS).count(FileStatus.SAFE));
+        }
+    }
+
+    @Test
+    void blocksScanningAndBackupWhenBaselineChangesAfterStartup() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Path monitoredFile = configuration.monitoredDirectory().resolve("sample.txt");
+        Files.writeString(monitoredFile, "trusted");
+        BaselineManager writer = new BaselineManager();
+        writer.createBaseline(configuration.monitoredDirectory());
+        writer.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
+
+        try (DesktopServiceContext context = newContext(configuration)) {
+            assertEquals(1, context.scanAsync().completion().toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS).count(FileStatus.SAFE));
+            byte[] validBaseline = Files.readAllBytes(configuration.baselineFile());
+            Files.writeString(configuration.baselineFile(),
+                    new String(validBaseline, java.nio.charset.StandardCharsets.UTF_8)
+                            + "# changed\n");
+
+            assertThrows(ExecutionException.class, () -> context.scanAsync()
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertFalse(context.baselineRuntimeCoordinator().integrityTrusted());
+            assertThrows(ExecutionException.class, () -> context.createBackupAsync()
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertFalse(Files.exists(configuration.backupsDirectory()));
+
+            var stored = new FileRepository(context.databaseManager()).findByPath(
+                    configuration.monitoredDirectory().toString(),
+                    monitoredFile.toAbsolutePath().normalize().toString()).orElseThrow();
+            assertEquals(FileStatus.SAFE, stored.status());
+            var events = new EventRepository(context.databaseManager())
+                    .findRecentIntegrityByRoot(
+                            configuration.monitoredDirectory().toString(), 10);
+            assertTrue(events.stream().anyMatch(event -> event.details() != null
+                    && event.details().startsWith("SECURITY: Baseline authentication failed")));
+        }
+    }
+
+    @Test
+    void createsAndRestoresBackupWithAnAuthenticatedBaseline() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Path monitoredFile = configuration.monitoredDirectory().resolve("sample.txt");
+        Files.writeString(monitoredFile, "trusted content");
+        BaselineManager writer = new BaselineManager();
+        writer.createBaseline(configuration.monitoredDirectory());
+        writer.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
+
+        try (DesktopServiceContext context = newContext(configuration)) {
+            var backup = context.createBackupAsync().completion()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertTrue(Files.isRegularFile(configuration.backupsDirectory()
+                    .resolve(backup.backupId()).resolve("manifest.json")));
+            Files.writeString(monitoredFile, "changed content");
+            var restored = context.restoreFileAsync(
+                    backup.backupId(), backup.files().get(0).originalPath(), true)
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertEquals(kz.kaznaru.fim.model.RestoreResult.Outcome.RESTORED,
+                    restored.outcome());
+            assertEquals("trusted content", Files.readString(monitoredFile));
+        }
+    }
+
+    @Test
+    void blocksRestoreAfterBaselineSignatureBecomesInvalid() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        Files.createDirectories(configuration.monitoredDirectory());
+        Path monitoredFile = configuration.monitoredDirectory().resolve("sample.txt");
+        Files.writeString(monitoredFile, "trusted");
+        BaselineManager writer = new BaselineManager();
+        writer.createBaseline(configuration.monitoredDirectory());
+        writer.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
+
+        try (DesktopServiceContext context = newContext(configuration)) {
+            var backup = context.createBackupAsync().completion()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            byte[] validBaseline = Files.readAllBytes(configuration.baselineFile());
+            Files.writeString(configuration.baselineFile(),
+                    new String(validBaseline, java.nio.charset.StandardCharsets.UTF_8)
+                            + "# changed\\n");
+
+            assertThrows(ExecutionException.class, () -> context.scanAsync()
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+
+            var file = backup.files().get(0);
+            assertThrows(ExecutionException.class, () -> context.restoreFileAsync(
+                    backup.backupId(), file.originalPath(), true)
+                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+
+            assertEquals("trusted", Files.readString(monitoredFile));
+            assertTrue(Files.isDirectory(configuration.backupsDirectory()));
+        }
+    }
+
+    @Test
+    void blocksUnauthenticatedBackupRecoveryWhenPrimaryBaselineIsMissing() throws Exception {
         ApplicationConfiguration configuration = configuration();
         Files.createDirectories(configuration.monitoredDirectory());
         Files.writeString(configuration.monitoredDirectory().resolve("sample.txt"), "trusted");
@@ -102,21 +241,20 @@ class DesktopServiceContextTest {
         byte[] backupBefore = Files.readAllBytes(backupFile);
         Files.delete(configuration.baselineFile());
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
-            assertEquals(manager.getBaselineEntries(),
-                    context.baselineManager().getBaselineEntries());
-            assertEquals(manager.getBaselineEntries(),
-                    context.baselineRuntimeCoordinator().snapshot().entries());
-            assertTrue(context.baselineManager().wasRecoveredFromBackup());
-            assertArrayEquals(backupBefore,
-                    Files.readAllBytes(configuration.baselineFile()));
+        try (DesktopServiceContext context = newContext(configuration)) {
+            assertTrue(context.baselineManager().getBaselineEntries().isEmpty());
+            assertTrue(context.baselineRuntimeCoordinator().snapshot().entries().isEmpty());
+            assertFalse(context.baselineManager().wasRecoveredFromBackup());
+            assertFalse(Files.exists(configuration.baselineFile()));
             assertArrayEquals(backupBefore, Files.readAllBytes(backupFile));
+            assertEquals(BaselineStatus.State.INTEGRITY_ERROR,
+                    context.baselineStatus().state());
         }
     }
 
     @Test
     void closesAnActiveMonitoringService() throws Exception {
-        DesktopServiceContext context = new DesktopServiceContext(configuration());
+        DesktopServiceContext context = newContext(configuration());
         context.monitoringService().start();
 
         context.close();
@@ -129,7 +267,7 @@ class DesktopServiceContextTest {
         ApplicationConfiguration configuration = configuration();
         Files.createDirectories(configuration.monitoredDirectory());
         Files.writeString(configuration.monitoredDirectory().resolve("sample.txt"), "new file");
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             var updates = new CopyOnWriteArrayList<RootUpdatedEvent>();
             context.addRootUpdatedListener(updates::add);
 
@@ -175,12 +313,13 @@ class DesktopServiceContextTest {
         BaselineManager baseline = new BaselineManager();
         baseline.createBaseline(configuration.monitoredDirectory());
         baseline.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
         Files.writeString(modified, "changed");
         Files.delete(deleted);
         Path created = configuration.monitoredDirectory().resolve("new.txt");
         Files.writeString(created, "new");
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             var scan = context.scanFileResultsAsync().completion()
                     .toCompletableFuture().get(5, TimeUnit.SECONDS);
 
@@ -205,7 +344,7 @@ class DesktopServiceContextTest {
 
     @Test
     void manualScanIsRejectedWhileBaselineMaintenanceIsActive() throws Exception {
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration())) {
+        try (DesktopServiceContext context = newContext(configuration())) {
             var token = context.baselineRuntimeCoordinator()
                     .beginMaintenance(Duration.ofSeconds(1));
             try {
@@ -231,7 +370,7 @@ class DesktopServiceContextTest {
         Files.writeString(
                 configuration.monitoredDirectory().resolve("sample.txt"), "trusted");
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             var creation = context.createInitialBaselineAsync()
                     .completion()
                     .toCompletableFuture()
@@ -254,7 +393,7 @@ class DesktopServiceContextTest {
         Path monitoredFile = configuration.monitoredDirectory().resolve("sample.txt");
         Files.writeString(monitoredFile, "trusted");
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             context.startMonitoringAsync().completion()
                     .toCompletableFuture().get(5, TimeUnit.SECONDS);
             awaitStatus(context, monitoredFile, FileStatus.NEW);
@@ -367,6 +506,21 @@ class DesktopServiceContextTest {
 
     private ApplicationConfiguration configuration() {
         return ApplicationConfiguration.forDirectory(
-                temporaryDirectory, Duration.ofMillis(100), Duration.ofSeconds(5));
+                temporaryDirectory.resolve("application"),
+                Duration.ofMillis(100), Duration.ofSeconds(5));
+    }
+
+    private BaselineKeyStore keyStore() {
+        return new BaselineKeyStore(
+                temporaryDirectory.resolve("test-secrets").resolve("baseline-hmac.key"));
+    }
+
+    private BaselineHmacService hmacService() {
+        return new BaselineHmacService(keyStore());
+    }
+
+    private DesktopServiceContext newContext(ApplicationConfiguration configuration)
+            throws Exception {
+        return new DesktopServiceContext(configuration, keyStore());
     }
 }

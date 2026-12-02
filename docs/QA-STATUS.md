@@ -1,44 +1,41 @@
-﻿# Quality Assurance Status
+# Quality Assurance Status
 
-**Snapshot reviewed:** 2026-11-30
-**Runtime:** Temurin JDK 25.0.5; compiler target `--release 17`
-**Maven:** Wrapper and installed Maven 3.10.0
+**Snapshot reviewed:** 2026-12-01
+**Local environment:** Windows, Temurin JDK 25.0.5, Maven 3.10.0
+**Compiler target:** Java 17 (`--release 17`)
 
 ## Build and test results
 
-- `mvn clean compile` passed when run outside the Windows filesystem sandbox. The sandboxed run failed before compilation because Maven Clean could not call `Path.toRealPath()` on `target/` (`AccessDeniedException`).
-- `mvn clean test` passed once: **171 tests, 0 failures, 0 errors, 1 skipped**.
-- `mvn package` ran the same 171 tests and failed once with **0 failures, 1 cleanup error, 1 skipped**. The error was JUnit `@TempDir` cleanup in `BaselineFileTransactionTest.cleanupFailureAfterCommitIsReturnedAsWarning` (`DirectoryNotEmptyException`).
-- A focused group covering Baseline transactions, SQLite migration, Backup & Recovery services, REST API, desktop context, and JavaFX navigation ran **98 tests, 0 failures, 1 cleanup error, 1 skipped**. Test bodies completed without assertion failures.
-- The targeted concurrent Baseline transaction test passed **5/5** isolated repetitions outside the sandbox. In the first five isolated runs of the full `BaselineFileTransactionTest` class, four passed and one reported three cleanup errors. A second five-run series under a FileSystemWatcher had one pass and four runs with cleanup errors (one, one, one, and three). Across those ten class runs, five were clean and five had cleanup errors; assertion failures remained zero and the failing methods varied.
-- A sandboxed run produced `AccessDeniedException` from JUnit and Maven Clean at Windows `Path.toRealPath()`. This is a separate sandbox limitation from the `DirectoryNotEmptyException` seen in elevated runs.
-- The Backup symlink test was skipped because this Windows environment did not permit creating a symbolic link. Path-traversal, manifest, hash-verification, backup, and restore tests ran.
+- `mvn clean compile` — **PASS**. Main sources compiled with `--release 17`.
+- `mvn clean test` — **WARNING**. The latest run executed 196 tests with 0 assertion failures, 1 error, and 2 skipped. The error was JUnit `@TempDir` cleanup in `BaselineFileTransactionTest.desktopStartupDetectsPendingRecoveryBeforeLoadingApplicationServices` (`DirectoryNotEmptyException`). Earlier full runs reported cleanup errors in different synchronous transaction and desktop-context tests.
+- `mvn package` — **PASS** after the latest test addition: 196 tests, 0 failures, 0 errors, and 2 skipped; the JAR was built and Maven exited normally.
+- The two transaction methods reported by an earlier full run and the desktop-context method were rerun individually; all three passed. The failing temporary directories were absent after the failed full run. These results establish an intermittent cleanup race, but not its writer or root cause.
+- Targeted HMAC, migration, tamper-blocking, incremental monitoring, JavaFX navigation, and Backup & Recovery tests passed. The test that tampers with a signed Baseline verifies that Scanner, Backup creation, and Restore are rejected; the monitored test file remains unchanged.
+- The conditional symbolic-link tests were skipped on this Windows host because symlink creation is unavailable. Path traversal, manifest validation, hash verification, backup, and restore tests ran.
+- `git diff --check` — **PASS** at the time of the final audit.
 
-Test cleanup remains enabled. No test was disabled, no assertions were removed or weakened, and no delays were added. Source review found transaction file streams/channels closed with try-with-resources; the concurrent test shuts down its executor and asserts termination. The cleanup failure occurred in different synchronous transaction scenarios, so no common project worker was identified. A short FileSystemWatcher trace recorded test file activity but cannot identify the process that caused the directory race. Windows ETW capture was denied by the environment. **The root writer and a code-level fix remain unconfirmed.**
+Test cleanup remains enabled. No test was disabled, no assertion was removed or weakened, and no cleanup error was hidden. The `DirectoryNotEmptyException` can appear in different tests during a full run and disappear in isolated runs; a confirmed project-owned background writer has not been identified.
 
-## Backup & Recovery
+## Security and file integrity
 
-- Temporary-data service tests cover backup creation, manifest contents and hashes, verification, corrupted/missing inputs, restore confirmation, deleted-file restore, and path traversal rejection.
-- JavaFX navigation/FXML tests load the Backup & Recovery destination. Service workflows were exercised on temporary data; no live interactive desktop walkthrough was run.
-- Backup creation correctly refuses files whose SHA-256 differs from the active Baseline. No real user Backup was created during this audit.
-- The root `files/` symbolic-link check is present. Its dedicated test is conditionally skipped on this machine because symbolic-link creation is unavailable; runtime behavior for that case remains unverified here.
+- HMAC tests cover signing and repeated verification, Baseline byte and record-order tampering, wrong and missing keys, malformed or missing signatures, downgrade rejection, and explicit migration of an unsigned legacy Baseline without rewriting it.
+- Runtime integration tests use temporary application directories and confirm fail-closed behavior for Scanner, Backup, and Restore after Baseline authentication fails. Legacy migration is explicit and preserves the original Baseline bytes.
+- No real Baseline was signed or migrated during this audit. No real application instance was launched against user data.
+- HMAC authenticates Baseline bytes only. The key is a per-user OS-protected file, not a hardware-backed secret store; same-user malware or an administrator can read it. SQLite and Backup manifests are not authenticated by this mechanism.
 
-## SQLite Migration and user data
+## Incremental monitoring, JavaFX, and Backup & Recovery
 
-- Migration tests use separate `@TempDir` databases and pass **2/2**. They check migration, repeated initialization, event preservation, and database integrity.
-- The live user database was opened read-only; no migration was run. It reported `integrity_check=ok`, `schema_version=10`, `user_version=1`, **4 monitored_files**, **22 file_events**, and root `C:\Users\Admin\FIM\monitored`.
-- A read-only snapshot created earlier in this audit contained 18 events; the live database later contained 22. The additional persisted events were already present before the Maven test runs. This audit did not launch the application or run scans, backups, restores, or migrations against the live data. The source of the intervening data change is unknown.
-- `baseline.txt` remained 264 bytes with its recorded SHA-256. No `.bak` or Backup archive was created. Two Baseline-protected files currently differ from their Baseline hashes; details are reported in the audit response. The app correctly refused Backup creation for the changed file.
-- No code tests or build tasks targeted `monitored/`, `test.txt`, `baseline.txt`, or the live SQLite database.
+- Incremental processing tests verify that ordinary file events hash only the affected file and cover CREATE, MODIFY, DELETE, duplicate notifications, outside-root paths, and temporary file unavailability. OVERFLOW and manual scans exercise full scans. Symlink behavior could not be fully tested on this host.
+- JavaFX navigation and lifecycle tests pass. The shared toolkit is shut down once by the root test extension, and the Maven process exited normally after the passing `mvn package` run. A live interactive desktop walkthrough was not performed.
+- Backup & Recovery service tests ran on temporary directories. They cover backup creation, manifest and SHA-256 verification, traversal rejection, confirmation-gated restore, and preservation of changed files. No real Backup or restore operation was performed.
 
-## Wrapper, CI, and remaining release checks
+## Workflow and documentation
 
-- `mvnw.cmd --version` passed and reported Maven 3.10.0. The wrapper distribution is pinned in `.mvn/wrapper/maven-wrapper.properties`.
-- The GitHub Actions workflow is configured for Windows and JDK 17. It was inspected but not run remotely.
-- This machine has JDK 25, not JDK 17. JavaFX FXML/navigation tests pass, but a live GUI walkthrough and API port shutdown check were not performed.
-- The Backup symbolic-link test needs rerunning on Windows with symlink privileges.
-- The full suite has both a clean run and intermittent cleanup failures. Do not treat the intermittent JUnit cleanup issue as resolved.
+- `.github/workflows/ci.yml` parses as YAML and defines one Windows, one Ubuntu, and one macOS matrix entry. Each uses Temurin JDK 17, Maven Wrapper, dependency caching, and `clean verify`; Ubuntu uses `xvfb-run` for JavaFX tests. The project compiles with `--release 17`.
+- The workflow was not executed on GitHub for these unpushed changes. Ubuntu and macOS were not available for local verification.
+- README and ARCHITECTURE describe incremental ordinary events and full scans for startup, manual/periodic reconciliation, and OVERFLOW. DEMO-GUIDE creates a unique temporary `FIM_BASE_DIR` and does not use the repository Baseline or monitored directory.
+- This audit did not open or modify the user SQLite database, Baseline, Backup files, `monitored/`, or `test.txt`.
 
 ## Release decision
 
-**NOT READY FOR GITHUB.** The build compiles, and one full clean test run passed, but repeated Baseline transaction test runs and `mvn package` still show intermittent JUnit TempDir cleanup errors. The failing process/task has not been identified, and the Backup root-symlink test could not run on this host.
+**NOT READY FOR DEMO.** `mvn package` passed, but the required `mvn clean test` still produced an intermittent `@TempDir` cleanup error. The root cause is unconfirmed, and the security-sensitive symlink tests and non-Windows CI jobs have not run in this environment. Re-run the full suite on the target demo machine and verify the Ubuntu/macOS workflow jobs before treating the release as stable.

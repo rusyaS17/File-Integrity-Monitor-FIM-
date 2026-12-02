@@ -5,6 +5,7 @@ import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.model.FileScanResult;
 import kz.kaznaru.fim.model.FileStatus;
 import kz.kaznaru.fim.model.EventType;
+import kz.kaznaru.fim.testutil.TestHmacSupport;
 import kz.kaznaru.fim.desktop.bootstrap.DesktopServiceContext;
 import kz.kaznaru.fim.desktop.controller.BaselineManagementController;
 import kz.kaznaru.fim.desktop.controller.BackupRecoveryController;
@@ -26,10 +27,9 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.StackPane;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,39 +44,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ExtendWith(JavaFxPlatformExtension.class)
 class DesktopScreenNavigationTest {
 
     @TempDir
     Path temporaryDirectory;
 
-    @BeforeAll
-    static void startJavaFxToolkit() throws Exception {
-        CountDownLatch started = new CountDownLatch(1);
-        try {
-            Platform.startup(() -> {
-                Platform.setImplicitExit(false);
-                started.countDown();
-            });
-        } catch (IllegalStateException alreadyStarted) {
-            Platform.runLater(started::countDown);
-        }
-        assertTrue(started.await(10, TimeUnit.SECONDS),
-                "JavaFX toolkit did not start");
-    }
-
-    @AfterAll
-    static void stopJavaFxToolkit() {
-        Platform.exit();
-    }
-
     @Test
     void loadsDashboardAndSwitchesContentBetweenAllEnabledDestinations()
             throws Exception {
         ApplicationConfiguration configuration = ApplicationConfiguration.forDirectory(
-                temporaryDirectory, Duration.ofMillis(100), Duration.ofSeconds(5));
+                temporaryDirectory.resolve("application"),
+                Duration.ofMillis(100), Duration.ofSeconds(5));
         Files.createDirectories(configuration.monitoredDirectory());
         Files.writeString(configuration.monitoredDirectory().resolve("sample.txt"), "scanned");
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             context.scanAsync().completion().toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             CountDownLatch dashboardDataLoaded = new CountDownLatch(1);
@@ -249,7 +231,7 @@ class DesktopScreenNavigationTest {
     @Test
     void baselineScreenRendersNotCreatedAndRefreshesOnTheFxThread() throws Exception {
         ApplicationConfiguration configuration = configuration();
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             BaselineScreenHandles handles = loadBaselineScreen(context);
             try {
                 awaitText(handles.statusBadge(), "NOT_CREATED");
@@ -262,6 +244,7 @@ class DesktopScreenNavigationTest {
                             handles.backupPathValue().getText());
                     assertEquals("0", handles.protectedFilesValue().getText());
                     assertFalse(handles.createBaselineButton().isDisabled());
+                    assertFalse(handles.updateBaselineButton().isVisible());
                     assertEquals("Create Initial Baseline",
                             handles.createBaselineButton().getText());
                     assertFalse(handles.baselineExistsInfo().isVisible());
@@ -319,7 +302,7 @@ class DesktopScreenNavigationTest {
     void fileMonitoringScreenControlsExistingServiceAndShowsPersistedChanges()
             throws Exception {
         ApplicationConfiguration configuration = configuration();
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             FileMonitoringScreenHandles handles = loadFileMonitoringScreen(context);
             try {
                 awaitText(handles.statusValue(), "STOPPED");
@@ -412,7 +395,8 @@ class DesktopScreenNavigationTest {
         BaselineManager manager = new BaselineManager();
         manager.createBaseline(configuration.monitoredDirectory());
         manager.saveBaselineToFile(configuration.baselineFile());
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        TestHmacSupport.signBaseline(temporaryDirectory, configuration.baselineFile());
+        try (DesktopServiceContext context = newContext(configuration)) {
             BaselineScreenHandles handles = loadBaselineScreen(context);
             try {
                 awaitText(handles.statusBadge(), "ACTIVE");
@@ -422,6 +406,10 @@ class DesktopScreenNavigationTest {
                     assertEquals("Not present", handles.backupStatusValue().getText());
                     assertEquals("1", handles.protectedFilesValue().getText());
                     assertTrue(handles.createBaselineButton().isDisabled());
+                    assertTrue(handles.updateBaselineButton().isVisible());
+                    assertFalse(handles.updateBaselineButton().isDisabled());
+                    assertTrue(handles.updateBaselineButton().getTooltip().getText()
+                            .contains("review"));
                     assertEquals("Create Initial Baseline",
                             handles.createBaselineButton().getText());
                     assertTrue(handles.baselineExistsInfo().isVisible());
@@ -448,13 +436,39 @@ class DesktopScreenNavigationTest {
     }
 
     @Test
+    void baselineScreenOffersExplicitMigrationForUnsignedLegacyBaseline() throws Exception {
+        ApplicationConfiguration configuration = configuration();
+        createMonitoredFile(configuration);
+        BaselineManager manager = new BaselineManager();
+        manager.createBaseline(configuration.monitoredDirectory());
+        manager.saveBaselineToFile(configuration.baselineFile());
+
+        try (DesktopServiceContext context = newContext(configuration)) {
+            BaselineScreenHandles handles = loadBaselineScreen(context);
+            try {
+                awaitText(handles.statusBadge(), "LEGACY_UNVERIFIED");
+                runOnFxThread(() -> {
+                    assertTrue(handles.migrateBaselineButton().isVisible());
+                    assertFalse(handles.migrateBaselineButton().isDisabled());
+                    assertTrue(handles.createBaselineButton().isDisabled());
+                    assertTrue(handles.integrityInfo().isVisible());
+                    assertTrue(handles.integrityInfo().getText().contains("blocked"));
+                    return null;
+                });
+            } finally {
+                dispose(handles);
+            }
+        }
+    }
+
+    @Test
     void baselineScreenRendersRecoveredStatusWithoutChangingBaselineFilesOnRefresh()
             throws Exception {
         ApplicationConfiguration configuration = configuration();
         createBaselineWithBackup(configuration);
         Files.writeString(configuration.baselineFile(), "invalid baseline data");
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             Path baselineFile = configuration.baselineFile();
             Path backupFile = baselineFile.resolveSibling("baseline.txt.bak");
             byte[] baselineBytes = Files.readAllBytes(baselineFile);
@@ -464,13 +478,13 @@ class DesktopScreenNavigationTest {
 
             BaselineScreenHandles handles = loadBaselineScreen(context);
             try {
-                awaitText(handles.statusBadge(), "RECOVERED");
+                awaitText(handles.statusBadge(), "INTEGRITY_ERROR");
                 runOnFxThread(() -> {
                     assertTrue(handles.statusBadge().getStyleClass()
-                            .contains("baseline-status-recovered"));
-                    assertTrue(handles.recoveryInfo().isVisible());
+                            .contains("baseline-status-integrity-error"));
+                    assertFalse(handles.recoveryInfo().isVisible());
                     assertEquals("Present", handles.backupStatusValue().getText());
-                    assertEquals("1", handles.protectedFilesValue().getText());
+                    assertEquals("0", handles.protectedFilesValue().getText());
                     return null;
                 });
                 assertTrue(handles.updatesOnFxThread().get(),
@@ -479,7 +493,7 @@ class DesktopScreenNavigationTest {
                 refreshAndAwait(handles);
 
                 runOnFxThread(() -> {
-                    assertEquals("RECOVERED", handles.statusBadge().getText());
+                    assertEquals("INTEGRITY_ERROR", handles.statusBadge().getText());
                     return null;
                 });
                 assertArrayEquals(baselineBytes, Files.readAllBytes(baselineFile));
@@ -494,7 +508,7 @@ class DesktopScreenNavigationTest {
 
     @Test
     void baselineScreenShowsQueryErrorsAndCanBeRefreshed() throws Exception {
-        DesktopServiceContext context = new DesktopServiceContext(configuration());
+        DesktopServiceContext context = newContext(configuration());
         BaselineScreenHandles handles = loadBaselineScreen(context);
         try {
             awaitText(handles.statusBadge(), "NOT_CREATED");
@@ -531,11 +545,12 @@ class DesktopScreenNavigationTest {
         BaselineManager baseline = new BaselineManager();
         baseline.createBaseline(configuration.monitoredDirectory());
         baseline.saveBaselineToFile(configuration.baselineFile());
+        TestHmacSupport.signBaseline(temporaryDirectory, configuration.baselineFile());
         Files.writeString(modified, "changed");
         Files.delete(deleted);
         Files.writeString(configuration.monitoredDirectory().resolve("new.txt"), "new");
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             FileScannerScreenHandles handles = loadFileScannerScreen(context);
             AtomicBoolean progressShown = new AtomicBoolean();
             try {
@@ -602,7 +617,7 @@ class DesktopScreenNavigationTest {
     @Test
     void fileScannerDisplaysMissingDirectoryErrors() throws Exception {
         ApplicationConfiguration configuration = configuration();
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             FileScannerScreenHandles handles = loadFileScannerScreen(context);
             try {
                 awaitText(handles.statusLabel(), "Saved results refreshed.");
@@ -718,6 +733,11 @@ class DesktopScreenNavigationTest {
             Label errorLabel = (Label) controllerField(controller, "errorLabel");
             Label baselineExistsInfo =
                     (Label) controllerField(controller, "baselineExistsInfo");
+            Label integrityInfo = (Label) controllerField(controller, "integrityInfo");
+            Button migrateBaselineButton =
+                    (Button) controllerField(controller, "migrateBaselineButton");
+            Button updateBaselineButton =
+                    (Button) controllerField(controller, "updateBaselineButton");
             for (Label label : new Label[] {
                     statusBadge,
                     baselinePathValue,
@@ -727,7 +747,8 @@ class DesktopScreenNavigationTest {
                     monitoredDirectoryValue,
                     recoveryInfo,
                     errorLabel,
-                    baselineExistsInfo}) {
+                    baselineExistsInfo,
+                    integrityInfo}) {
                 watchFxThreadUpdates(label, updatesOnFxThread);
             }
             ProgressIndicator loadingIndicator =
@@ -746,9 +767,12 @@ class DesktopScreenNavigationTest {
                     recoveryInfo,
                     errorLabel,
                     baselineExistsInfo,
+                    integrityInfo,
                     loadingIndicator,
                     (Button) controllerField(controller, "refreshButton"),
                     (Button) controllerField(controller, "createBaselineButton"),
+                    migrateBaselineButton,
+                    updateBaselineButton,
                     updatesOnFxThread);
         });
     }
@@ -844,7 +868,14 @@ class DesktopScreenNavigationTest {
 
     private ApplicationConfiguration configuration() {
         return ApplicationConfiguration.forDirectory(
-                temporaryDirectory, Duration.ofMillis(100), Duration.ofSeconds(5));
+                temporaryDirectory.resolve("application"),
+                Duration.ofMillis(100), Duration.ofSeconds(5));
+    }
+
+    private DesktopServiceContext newContext(ApplicationConfiguration configuration)
+            throws Exception {
+        return new DesktopServiceContext(
+                configuration, TestHmacSupport.keyStore(temporaryDirectory));
     }
 
     private void createMonitoredFile(ApplicationConfiguration configuration)
@@ -859,6 +890,7 @@ class DesktopScreenNavigationTest {
         BaselineManager manager = new BaselineManager();
         manager.createBaseline(configuration.monitoredDirectory());
         manager.saveBaselineToFile(configuration.baselineFile());
+        TestHmacSupport.signBaseline(temporaryDirectory, configuration.baselineFile());
         Files.writeString(configuration.monitoredDirectory().resolve("sample.txt"), "updated");
         manager.createBaseline(configuration.monitoredDirectory());
         manager.saveBaselineToFile(configuration.baselineFile());
@@ -875,9 +907,12 @@ class DesktopScreenNavigationTest {
             Label recoveryInfo,
             Label errorLabel,
             Label baselineExistsInfo,
+            Label integrityInfo,
             ProgressIndicator loadingIndicator,
             Button refreshButton,
             Button createBaselineButton,
+            Button migrateBaselineButton,
+            Button updateBaselineButton,
             AtomicBoolean updatesOnFxThread) {
     }
 

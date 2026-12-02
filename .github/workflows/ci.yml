@@ -10,17 +10,42 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    name: Build and test on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            shell: pwsh
+            wrapper: .\mvnw.cmd
+          - name: Ubuntu
+            os: ubuntu-latest
+            shell: bash
+            wrapper: xvfb-run -a ./mvnw
+          - name: macOS
+            os: macos-latest
+            shell: bash
+            wrapper: ./mvnw
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Temurin JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
+          cache-dependency-path: |
+            pom.xml
+            .mvn/wrapper/maven-wrapper.properties
 
-      - name: Verify project
-        run: .\mvnw.cmd --batch-mode --no-transfer-progress clean verify
+      - name: Make Maven Wrapper executable on Unix
+        if: runner.os != 'Windows'
+        run: chmod +x mvnw
+
+      - name: Verify project with Maven Wrapper
+        shell: ${{ matrix.shell }}
+        run: ${{ matrix.wrapper }} --batch-mode --no-transfer-progress clean verify

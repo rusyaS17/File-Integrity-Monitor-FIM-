@@ -299,9 +299,21 @@ public final class BaselineFileTransaction {
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(baselineFile, "baselineFile");
 
+        return commitBytes(BaselineManager.serializeSnapshot(snapshot), baselineFile);
+    }
+
+    /**
+     * Commits already validated Baseline bytes through the same journaled transaction.
+     * This is used to restore the exact previously authenticated bytes on rollback.
+     */
+    public CommitResult commitBytes(byte[] baselineBytes, Path baselineFile)
+            throws TransactionException {
+        Objects.requireNonNull(baselineBytes, "baselineBytes");
+        Objects.requireNonNull(baselineFile, "baselineFile");
+
         TRANSACTION_LOCK.lock();
         try {
-            return commitLocked(snapshot, normalizeBaselinePath(baselineFile));
+            return commitLocked(baselineBytes.clone(), normalizeBaselinePath(baselineFile));
         } finally {
             TRANSACTION_LOCK.unlock();
         }
@@ -320,7 +332,7 @@ public final class BaselineFileTransaction {
         }
     }
 
-    private CommitResult commitLocked(BaselineSnapshot snapshot, Path primary)
+    private CommitResult commitLocked(byte[] candidateBytes, Path primary)
             throws TransactionException {
         Path directory = primary.getParent();
         if (directory == null || primary.getFileName() == null) {
@@ -348,7 +360,7 @@ public final class BaselineFileTransaction {
 
             Path candidate = createStagedFile(
                     stagedFiles, directory, primary, ".candidate");
-            fileOperations.write(candidate, BaselineManager.serializeSnapshot(snapshot));
+            fileOperations.write(candidate, candidateBytes);
             String candidateHash = fileOperations.sha256(candidate);
 
             Path previousPrimary = null;

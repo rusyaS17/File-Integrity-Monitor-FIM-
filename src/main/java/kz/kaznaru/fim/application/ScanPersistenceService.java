@@ -11,6 +11,7 @@ import kz.kaznaru.fim.model.EventType;
 import kz.kaznaru.fim.model.ScanReport;
 
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -75,36 +77,74 @@ public final class ScanPersistenceService {
             for (FileScanResult observation : observations) {
                 String path = normalize(observation.path());
                 MonitoredFileRecord previous = previousByPath.get(path);
-                String now = Instant.now().toString();
-                MonitoredFileRecord current = new MonitoredFileRecord(
-                        0,
-                        root,
-                        path,
-                        observation.sha256Hash(),
-                        observation.status(),
-                        observation.details(),
-                        now);
-                long fileId = fileRepository.save(connection, current);
-
-                EventType eventType = eventType(previous, observation);
-                if (eventType != null) {
-                    eventRepository.save(connection, new FileEventRecord(
-                            0,
-                            fileId,
-                            root,
-                            path,
-                            eventType,
-                            previous == null
-                                    ? observation.baselineSha256Hash()
-                                    : previous.sha256Hash(),
-                            observation.sha256Hash(),
-                            observation.details(),
-                            now));
-                }
+                persistObservation(connection, root, path, previous, observation);
             }
             return null;
         });
         publishRootUpdated(new RootUpdatedEvent(root, Instant.now()));
+    }
+
+    /** Persists one file's new observation without treating every other row as deleted. */
+    public void persistObservation(Path monitoredRoot, FileScanResult observation)
+            throws SQLException {
+        Objects.requireNonNull(monitoredRoot, "monitoredRoot");
+        Objects.requireNonNull(observation, "observation");
+        Path normalizedRoot = monitoredRoot.toAbsolutePath().normalize();
+        Path normalizedPath = observation.path().toAbsolutePath().normalize();
+        if (!normalizedPath.startsWith(normalizedRoot)) {
+            throw new IllegalArgumentException(
+                    "Observed path is outside the monitored root: " + normalizedPath);
+        }
+        String root = normalizedRoot.toString();
+        String path = normalize(normalizedPath);
+        boolean persisted = databaseManager.inTransaction(connection -> {
+            Optional<MonitoredFileRecord> previous =
+                    fileRepository.findByPath(connection, root, path);
+            if (observation.status() == FileStatus.DELETED
+                    && previous.isEmpty()
+                    && observation.baselineSha256Hash() == null) {
+                return false;
+            }
+            persistObservation(connection, root, path, previous.orElse(null), observation);
+            return true;
+        });
+        if (persisted) {
+            publishRootUpdated(new RootUpdatedEvent(root, Instant.now()));
+        }
+    }
+
+    private void persistObservation(
+            Connection connection,
+            String root,
+            String path,
+            MonitoredFileRecord previous,
+            FileScanResult observation) throws SQLException {
+        String now = Instant.now().toString();
+        MonitoredFileRecord current = new MonitoredFileRecord(
+                0,
+                root,
+                path,
+                observation.sha256Hash(),
+                observation.status(),
+                observation.details(),
+                now);
+        long fileId = fileRepository.save(connection, current);
+
+        EventType type = eventType(previous, observation);
+        if (type != null) {
+            eventRepository.save(connection, new FileEventRecord(
+                    0,
+                    fileId,
+                    root,
+                    path,
+                    type,
+                    previous == null
+                            ? observation.baselineSha256Hash()
+                            : previous.sha256Hash(),
+                    observation.sha256Hash(),
+                    observation.details(),
+                    now));
+        }
     }
 
     private void publishRootUpdated(RootUpdatedEvent event) {

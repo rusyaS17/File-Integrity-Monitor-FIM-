@@ -11,7 +11,8 @@ public record BaselineStatus(
         Path monitoredDirectory,
         int entryCount,
         boolean recoveredFromBackup,
-        State state) {
+        State state,
+        String integrityMessage) {
 
     public BaselineStatus {
         baselineFile = Objects.requireNonNull(baselineFile, "baselineFile")
@@ -22,6 +23,7 @@ public record BaselineStatus(
                 .toAbsolutePath()
                 .normalize();
         state = Objects.requireNonNull(state, "state");
+        integrityMessage = integrityMessage == null ? "" : integrityMessage;
         if (entryCount < 0) {
             throw new IllegalArgumentException("Baseline entry count must not be negative");
         }
@@ -30,6 +32,8 @@ public record BaselineStatus(
     public enum State {
         NOT_CREATED,
         ACTIVE,
-        RECOVERED
+        RECOVERED,
+        LEGACY_UNVERIFIED,
+        INTEGRITY_ERROR
     }
 }

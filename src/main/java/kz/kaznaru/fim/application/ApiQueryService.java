@@ -61,11 +61,8 @@ public final class ApiQueryService {
 
     public List<FileEventRecord> events(
             int limit, int offset, Optional<EventType> eventTypeFilter) throws SQLException {
-        try (BaselineRuntimeCoordinator.OperationLease ignored =
-                     baselineCoordinator.acquireOperation()) {
-            return eventRepository.findRecentByRoot(
-                    monitoredRoot, limit, offset, eventTypeFilter);
-        }
+        return eventRepository.findRecentByRoot(
+                monitoredRoot, limit, offset, eventTypeFilter);
     }
 
     public HealthSnapshot health() {

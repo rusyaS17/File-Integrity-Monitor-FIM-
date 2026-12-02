@@ -251,6 +251,26 @@ public final class DashboardController implements DisposableScreenController {
                 lastRefreshValue.setText(REFRESH_TIME_FORMAT.format(snapshot.generatedAtUtc()));
             } else {
                 showDashboardError(failure);
+                if (!serviceContext.baselineRuntimeCoordinator().integrityTrusted()) {
+                    totalFilesValue.setText("—");
+                    protectedFilesValue.setText("—");
+                    modifiedFilesValue.setText("—");
+                    newFilesValue.setText("—");
+                    deletedFilesValue.setText("—");
+                    threatsErrorsValue.setText("—");
+                    activitySeries.getData().clear();
+                    activityChart.setVisible(false);
+                    activityChart.setManaged(false);
+                    activityEmptyState.setText("Baseline integrity must be restored first.");
+                    activityEmptyState.setVisible(true);
+                    activityEmptyState.setManaged(true);
+                    recentEventsTable.getItems().clear();
+                    recentEventsTable.setVisible(false);
+                    recentEventsTable.setManaged(false);
+                    recentEventsEmptyState.setText("Baseline integrity must be restored first.");
+                    recentEventsEmptyState.setVisible(true);
+                    recentEventsEmptyState.setManaged(true);
+                }
                 if (!hasSuccessfulDashboardLoad) {
                     activityEmptyState.setText("Dashboard activity is unavailable.");
                     recentEventsEmptyState.setText("Dashboard events are unavailable.");

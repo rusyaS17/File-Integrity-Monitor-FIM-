@@ -230,6 +230,13 @@ public final class FileScannerController implements DisposableScreenController {
         requestInProgress = false;
         setBusy(false);
         if (failure != null) {
+            if (!serviceContext.baselineRuntimeCoordinator().integrityTrusted()) {
+                allResults.clear();
+                lastModifiedTimes = java.util.Map.of();
+                metadataErrors = java.util.Map.of();
+                resultsCountLabel.setText("0 file results");
+                renderEmptyState();
+            }
             scanStatusLabel.setText("Results were not updated.");
             scanErrorLabel.setText((scanRun ? "Scan failed: " : "Refresh failed: ")
                     + describeFailure(failure));

@@ -15,6 +15,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class BaselineRuntimeCoordinator {
 
     private final AtomicReference<BaselineSnapshot> activeSnapshot;
+    private final IntegrityCheck integrityCheck;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition operationsDrained = lock.newCondition();
 
@@ -22,10 +23,24 @@ public final class BaselineRuntimeCoordinator {
     private int activeOperations;
     private long nextTokenId;
     private MaintenanceToken activeToken;
+    private boolean integrityTrusted = true;
+    private String integrityFailure = "";
 
     public BaselineRuntimeCoordinator(BaselineSnapshot initialSnapshot) {
+        this(initialSnapshot, true, null);
+    }
+
+    public BaselineRuntimeCoordinator(
+            BaselineSnapshot initialSnapshot,
+            boolean integrityTrusted,
+            IntegrityCheck integrityCheck) {
         activeSnapshot = new AtomicReference<>(
                 Objects.requireNonNull(initialSnapshot, "initialSnapshot"));
+        this.integrityTrusted = integrityTrusted;
+        this.integrityCheck = integrityCheck;
+        if (!integrityTrusted) {
+            integrityFailure = "Baseline integrity has not been verified";
+        }
     }
 
     /** Returns the currently published immutable snapshot. */
@@ -38,14 +53,81 @@ public final class BaselineRuntimeCoordinator {
      * before maintenance can proceed.
      */
     public OperationLease acquireOperation() {
+        OperationLease lease;
         lock.lock();
         try {
             if (state != MaintenanceState.OPEN) {
                 throw new OperationRejectedException(
                         "Baseline operations are unavailable while state is " + state);
             }
+            if (!integrityTrusted) {
+                throw new OperationRejectedException(
+                        "Trusted Baseline operations are blocked: " + integrityFailure);
+            }
+            activeOperations = Math.incrementExact(activeOperations);
+            lease = new OperationLease(this, activeSnapshot.get());
+        } finally {
+            lock.unlock();
+        }
+        if (integrityCheck != null) {
+            try {
+                integrityCheck.verify();
+            } catch (Exception failure) {
+                release(lease);
+                blockForIntegrityFailure(failure.getMessage());
+                throw new OperationRejectedException(
+                        "Trusted Baseline operations are blocked because authentication failed",
+                        failure);
+            }
+        }
+        return lease;
+    }
+
+    /**
+     * Admits a read-only history query while preserving maintenance exclusion.
+     * History remains available when Baseline authentication fails so the
+     * security event can be inspected, but it must not race Baseline maintenance.
+     */
+    public OperationLease acquireHistoryOperation() {
+        lock.lock();
+        try {
+            if (state != MaintenanceState.OPEN) {
+                throw new OperationRejectedException(
+                        "History queries are unavailable while state is " + state);
+            }
             activeOperations = Math.incrementExact(activeOperations);
             return new OperationLease(this, activeSnapshot.get());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public boolean integrityTrusted() {
+        lock.lock();
+        try {
+            return integrityTrusted;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public String integrityFailure() {
+        lock.lock();
+        try {
+            return integrityFailure;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Keeps all ordinary operations blocked after a failed startup authentication. */
+    public void blockForIntegrityFailure(String reason) {
+        lock.lock();
+        try {
+            integrityTrusted = false;
+            integrityFailure = reason == null || reason.isBlank()
+                    ? "Baseline integrity has not been verified"
+                    : reason;
         } finally {
             lock.unlock();
         }
@@ -218,6 +300,28 @@ public final class BaselineRuntimeCoordinator {
         }
     }
 
+    /** Publishes a snapshot only after an explicit legacy Baseline signing action. */
+    public void completeIntegrityMigration(
+            MaintenanceToken token, BaselineSnapshot authenticatedSnapshot) {
+        Objects.requireNonNull(authenticatedSnapshot, "authenticatedSnapshot");
+        lock.lock();
+        try {
+            validateActiveToken(token);
+            if (token.recoveryToken) {
+                throw new IllegalStateException(
+                        "Integrity migration requires a regular maintenance token");
+            }
+            validateRoot(authenticatedSnapshot);
+            activeSnapshot.set(authenticatedSnapshot);
+            token.snapshotPublished = true;
+            integrityTrusted = true;
+            integrityFailure = "";
+            finishMaintenance(token, MaintenanceState.OPEN);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private void release(OperationLease lease) {
         lock.lock();
         try {
@@ -295,6 +399,11 @@ public final class BaselineRuntimeCoordinator {
         operationsDrained.signalAll();
     }
 
+    @FunctionalInterface
+    public interface IntegrityCheck {
+        void verify() throws Exception;
+    }
+
     private void reopenAfterUnstartedMaintenance() {
         state = MaintenanceState.OPEN;
         operationsDrained.signalAll();
@@ -323,6 +432,10 @@ public final class BaselineRuntimeCoordinator {
 
         private OperationRejectedException(String message) {
             super(message);
+        }
+
+        private OperationRejectedException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 

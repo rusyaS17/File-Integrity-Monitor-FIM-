@@ -123,6 +123,26 @@ public final class EventRepository {
         });
     }
 
+    /** Records Baseline authentication failures using the existing ERROR event type. */
+    public void saveBaselineSecurityEvent(
+            String monitorRoot, String baselinePath, String details) throws SQLException {
+        Objects.requireNonNull(monitorRoot, "monitorRoot");
+        Objects.requireNonNull(baselinePath, "baselinePath");
+        String message = details == null || details.isBlank()
+                ? "Baseline authentication failed"
+                : details;
+        save(new FileEventRecord(
+                0,
+                null,
+                monitorRoot,
+                baselinePath,
+                EventType.ERROR,
+                null,
+                null,
+                "SECURITY: " + message,
+                UTC_TIMESTAMP_FORMATTER.format(Instant.now())));
+    }
+
     public List<FileEventRecord> findAll() throws SQLException {
         return databaseManager.withConnection(this::findAll);
     }

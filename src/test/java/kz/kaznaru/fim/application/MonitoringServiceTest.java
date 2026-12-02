@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -337,6 +338,77 @@ class MonitoringServiceTest {
         }
     }
 
+    @Test
+    void stoppingWaitsForAnInFlightFileEventAndTerminatesMonitoringWorkers() throws Exception {
+        Path file = root.resolve("in-flight.txt");
+        Files.writeString(file, "before");
+        CountDownLatch eventProcessing = new CountDownLatch(1);
+        CountDownLatch finishProcessing = new CountDownLatch(1);
+        AtomicBoolean blockFirstModify = new AtomicBoolean(true);
+        EventProcessor blockingProcessor = new EventProcessor(
+                root, Map.of(), new DirectoryScanner(), persistenceService) {
+            @Override
+            public void process(FileWatchEvent event) throws IOException, SQLException {
+                if (event.kind() == FileWatchEvent.Kind.MODIFY
+                        && blockFirstModify.compareAndSet(true, false)) {
+                    eventProcessing.countDown();
+                    try {
+                        if (!finishProcessing.await(5, TimeUnit.SECONDS)) {
+                            throw new IOException("Test did not release the in-flight event");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Interrupted while waiting in the test", interrupted);
+                    }
+                }
+                super.process(event);
+            }
+        };
+        MonitoringService service = service(
+                blockingProcessor, Duration.ofMillis(10), Duration.ofHours(1));
+
+        try (service) {
+            service.start();
+            awaitEvent(file, EventType.NEW);
+            Files.writeString(file, "after");
+            assertTrue(eventProcessing.await(3, TimeUnit.SECONDS),
+                    "The file event did not enter processing");
+
+            CountDownLatch stopInvoked = new CountDownLatch(1);
+            Thread stopThread = new Thread(() -> {
+                stopInvoked.countDown();
+                service.stop();
+            }, "fim-test-stop");
+            stopThread.start();
+            try {
+                assertTrue(stopInvoked.await(1, TimeUnit.SECONDS));
+                awaitCondition(() -> !service.isRunning(), Duration.ofSeconds(2));
+                finishProcessing.countDown();
+                stopThread.join(TimeUnit.SECONDS.toMillis(5));
+
+                assertFalse(stopThread.isAlive(), "Monitoring stop did not finish");
+                assertFalse(service.isRunning());
+                assertEquals(0, service.registeredDirectoryCount());
+                assertNull(service.lastFailure());
+                assertEquals(FileStatus.NEW, processorStatus(file));
+                assertEquals(List.of(EventType.NEW, EventType.MODIFIED),
+                        eventRepository.findByPath(root.toString(), key(file)).stream()
+                                .map(FileEventRecord::eventType)
+                                .toList());
+
+                String suffix = Integer.toHexString(System.identityHashCode(service));
+                assertFalse(hasLiveThread("fim-watcher-" + suffix));
+                assertFalse(hasLiveThread("fim-reconcile-" + suffix));
+                assertFalse(hasLiveThread("fim-event-debouncer"));
+            } finally {
+                finishProcessing.countDown();
+                if (stopThread.isAlive()) {
+                    stopThread.join(TimeUnit.SECONDS.toMillis(5));
+                }
+            }
+        }
+    }
+
     private EventProcessor eventProcessor(Map<String, String> baseline) {
         return new EventProcessor(root, baseline, new DirectoryScanner(), persistenceService);
     }
@@ -402,5 +474,10 @@ class MonitoringServiceTest {
 
     private String key(Path path) {
         return path.toAbsolutePath().normalize().toString();
+    }
+
+    private boolean hasLiveThread(String name) {
+        return Thread.getAllStackTraces().keySet().stream()
+                .anyMatch(thread -> thread.isAlive() && thread.getName().equals(name));
     }
 }

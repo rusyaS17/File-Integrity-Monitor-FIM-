@@ -8,7 +8,7 @@ The application is a desktop program, not a web application. Its API does not se
 
 The desktop application provides a Dashboard, File Monitoring, File Scanner, Event History, Baseline Management, Backup & Recovery, and Settings. The console entry point remains available for `scan`, `monitor`, and initial `init` operations.
 
-Monitoring is based on Java NIO `WatchService`. Events are hints to reconcile the monitored tree; the application periodically rescans the tree as a recovery mechanism for missed or coalesced notifications. The trusted baseline is not silently updated by ordinary scans.
+Monitoring is based on Java NIO `WatchService`. Ordinary `CREATE`, `MODIFY`, and `DELETE` events hash only the affected file. `OVERFLOW`, startup, manual scans, and periodic reconciliation scan the full tree to recover from missed or coalesced notifications. The trusted baseline is not silently updated by ordinary scans.
 
 ## Key Features
 
@@ -112,7 +112,7 @@ $env:FIM_BASE_DIR = Join-Path $env:TEMP 'fim-sentinel-data'
 
 On macOS or Linux, run `./mvnw javafx:run`.
 
-The base directory contains `monitored/`, `baseline.txt`, `baseline.txt.bak` when one is created by a baseline transaction, `fim.db`, and `backups/` after the first user-created backup. Set `FIM_BASE_DIR` to an isolated location if you do not want the application to use the repository directory.
+The base directory contains `monitored/`, `baseline.txt`, its separate `baseline.txt.hmac` signature, `baseline.txt.bak` when one is created by a baseline transaction, `fim.db`, and `backups/` after the first user-created backup. The HMAC key is stored outside this directory in the current user's configuration area. Set `FIM_BASE_DIR` to an isolated location if you do not want the application to use the repository directory.
 
 The REST API starts with the desktop application and stops when it closes. The default port is `8080`.
 
@@ -132,6 +132,7 @@ $env:FIM_BASE_DIR = Join-Path $env:TEMP 'fim-sentinel-data'
 1. Choose an isolated data directory with `FIM_BASE_DIR` before launch.
 2. Place trusted files in the configured `monitored/` directory.
 3. In Baseline Management, create the initial baseline. The button is disabled once a baseline or backup exists.
+   An existing unsigned Baseline is blocked from trusted scanning. Review it against a trusted source before using the explicit **Sign Existing Baseline** migration action.
 4. Start monitoring in Dashboard or File Monitoring.
 5. Review current file status in File Scanner and transitions in Event History.
 6. In Backup & Recovery, create and verify copies of files whose current hashes still match the Baseline. Restore a selected file only after checking the backup; the UI asks before replacing a different existing file.
@@ -147,9 +148,11 @@ The application detects changes; it does not prevent writes to monitored files o
 - The API has read endpoints and a scan-submission endpoint. It does not accept caller-supplied paths or file contents and has no `PUT` or `DELETE` endpoint for changing protected files or editing history.
 - A scan request can update the database with observed state and events; it cannot update the trusted baseline.
 - Baseline replacement uses same-directory staged files and a transaction journal. Recovery artifacts are retained when recovery cannot be completed safely.
-- Baseline files and the SQLite database are local files and are not encrypted or signed. Protect them with operating-system permissions and backups appropriate to the machine.
-- SHA-256 detects content differences; it does not prevent tampering by a user or process that can change both the monitored files and local baseline.
-- Backup manifests record SHA-256 hashes but are local and unsigned. Verification detects content or manifest inconsistencies; it does not prove who created a backup.
+- `baseline.txt` retains its V2 path-and-SHA-256 format. A separate `baseline.txt.hmac` file authenticates its exact bytes with HMAC-SHA256. The application verifies this signature at startup and before trusted scans, monitoring, API file queries, Backup creation, and Restore operations. A missing or invalid signature blocks those operations and records a `SECURITY:` `ERROR` event in the existing SQLite history table; the database schema is unchanged.
+- The 256-bit HMAC key is generated only when creating a new initial Baseline or after an explicit, confirmed migration of an unsigned Baseline. It is not generated to replace a missing key or repair an invalid signature. The application stores it outside the project and data directory: `%LOCALAPPDATA%\FIM SENTINEL\baseline-hmac.key` on Windows, `~/Library/Application Support/FIM SENTINEL/baseline-hmac.key` on macOS, and `${XDG_CONFIG_HOME:-~/.config}/fim-sentinel/baseline-hmac.key` on Linux. The key directory and file are restricted to the current owner using Windows ACLs or POSIX owner-only permissions (`700` directory, `600` file). If those protections cannot be applied or an existing key has broader access, key use fails closed.
+- HMAC detects Baseline changes when the key remains protected. It does not encrypt the Baseline and does not protect against an administrator or an attacker running as the same user who can read the key and replace both Baseline and signature. Operating-system permissions are a local access barrier, not a hardware-backed secret store.
+- Signing an old Baseline authenticates its current bytes; it does not prove that its hashes were trustworthy before migration or that monitored files still match them. The migration action requires explicit confirmation after independent review and does not rewrite `baseline.txt`. An invalid signature or a missing key cannot be migrated this way; restore the trusted key or Baseline from a known-good source.
+- The SQLite database and Backup manifests are not cryptographically authenticated. The HMAC protects Baseline data only. Backup verification still checks manifest paths, sizes, and SHA-256 values, but does not prove who created a Backup.
 - Backup creation copies only files listed by the active Baseline and stops if a source file no longer matches its Baseline hash. Backups are stored under `<base directory>/backups/`, outside `monitored/`.
 
 ## Testing
@@ -161,12 +164,13 @@ Run the test suite and build:
 .\mvnw.cmd package
 ```
 
-The GitHub Actions workflow is configured to run the wrapper's `clean verify` on Windows with JDK 17; that remote workflow has not yet run. `mvnw.cmd --version` reports Maven 3.10.0; this machine has Temurin JDK 25 and compiles with `--release 17`. One full `mvn clean test` run passed with 171 tests, 0 failures, 0 errors, and 1 skipped symlink test. A later `mvn package` run reported one JUnit `@TempDir` cleanup error (`DirectoryNotEmptyException`) in `BaselineFileTransactionTest.cleanupFailureAfterCommitIsReturnedAsWarning`, and repeated isolated runs of `BaselineFileTransactionTest` reproduced errors in different synchronous methods with 0 assertion failures. The same concurrent transaction test passed five isolated repetitions. The process causing the directory race has not been identified, so the issue remains unresolved. In the restricted shell, Maven Clean and JUnit cleanup also fail at Windows `Path.toRealPath()` with `AccessDeniedException`; `mvn clean compile` passed outside that sandbox. Cleanup remains enabled, and no test or assertion was removed or weakened.
+GitHub Actions runs `clean verify` with the Maven Wrapper on Windows, Ubuntu, and macOS using Temurin JDK 17. The local environment in this checkout is Windows with JDK 25 and Maven 3.10.0; compile compatibility remains Java 17 (`--release 17`). The CI matrix has not been executed remotely for unpushed changes.
+
 
 ## Limitations
 
 - `WatchService` notifications are platform-dependent and may be coalesced or overflow. Periodic reconciliation provides eventual detection, not a guarantee of instantaneous notification.
-- Reconciliation hashes the monitored tree and can be expensive for large trees or frequent event bursts.
+- Startup, manual scans, periodic reconciliation, and WatchService overflow hash the monitored tree; these full scans can be expensive for large trees. Ordinary file events hash only the affected file.
 - The API is unauthenticated and should not be exposed beyond the local machine.
 - The project does not include a native installer.
 - The intermittent JUnit temporary-directory cleanup issue remains unresolved even though one full clean test run passed. FXML loading and navigation, including Backup & Recovery, passed in the temporary-data navigation test; service-level Backup creation, verification, and restore tests passed. A live desktop walkthrough, JDK 17 CI run, and runtime symlink test remain unverified.

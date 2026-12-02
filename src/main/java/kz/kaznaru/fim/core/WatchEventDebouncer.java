@@ -97,14 +97,20 @@ public final class WatchEventDebouncer implements AutoCloseable {
             }
             pendingEvents.clear();
         }
-        scheduler.shutdownNow();
+        scheduler.shutdown();
         try {
             if (!scheduler.awaitTermination(2, TimeUnit.SECONDS)) {
                 scheduler.shutdownNow();
+                if (!scheduler.awaitTermination(2, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Watch event debouncer did not terminate after shutdown");
+                }
             }
         } catch (InterruptedException exception) {
             scheduler.shutdownNow();
             Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "Interrupted while stopping the watch event debouncer", exception);
         }
     }
 

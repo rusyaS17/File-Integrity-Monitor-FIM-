@@ -2,6 +2,8 @@ package kz.kaznaru.fim.console;
 
 import kz.kaznaru.fim.application.ApplicationConfiguration;
 import kz.kaznaru.fim.core.BaselineManager;
+import kz.kaznaru.fim.security.BaselineHmacService;
+import kz.kaznaru.fim.security.BaselineKeyStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +22,8 @@ class MainTest {
     Path temporaryDirectory;
 
     private String previousBaseDirectory;
+    private String previousKeyFile;
+    private Path testKeyDirectory;
     private PrintStream previousOut;
     private PrintStream previousErr;
 
@@ -31,6 +35,20 @@ class MainTest {
             System.setProperty(
                     ApplicationConfiguration.BASE_DIRECTORY_PROPERTY, previousBaseDirectory);
         }
+        if (previousKeyFile == null) {
+            System.clearProperty(BaselineKeyStore.KEY_FILE_PROPERTY);
+        } else {
+            System.setProperty(BaselineKeyStore.KEY_FILE_PROPERTY, previousKeyFile);
+        }
+        if (testKeyDirectory != null && Files.exists(testKeyDirectory)) {
+            try (var paths = Files.walk(testKeyDirectory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            } catch (java.io.IOException exception) {
+                throw new IllegalStateException("Could not remove temporary HMAC test key", exception);
+            }
+        }
         if (previousOut != null) {
             System.setOut(previousOut);
         }
@@ -40,7 +58,7 @@ class MainTest {
     }
 
     @Test
-    void scanRestoresBackupInsteadOfCreatingANewBaselineWhenPrimaryIsMissing()
+    void scanBlocksUnauthenticatedBackupRecoveryWhenPrimaryIsMissing()
             throws Exception {
         Path monitored = Files.createDirectories(temporaryDirectory.resolve("monitored"));
         Files.writeString(monitored.resolve("sample.txt"), "trusted");
@@ -55,12 +73,12 @@ class MainTest {
         Files.delete(baselineFile);
         ByteArrayOutputStream output = captureConsole(temporaryDirectory);
 
-        Main.main(new String[] {"scan"});
+        assertThrows(IllegalStateException.class, () -> Main.main(new String[] {"scan"}));
 
-        assertArrayEquals(trustedBackup, Files.readAllBytes(baselineFile));
+        assertFalse(Files.exists(baselineFile));
         assertArrayEquals(trustedBackup, Files.readAllBytes(backupFile));
         assertTrue(output.toString(StandardCharsets.UTF_8)
-                .contains("Recovered and restored a valid baseline backup."));
+                .contains("Baseline is not authenticated"));
         assertFalse(output.toString(StandardCharsets.UTF_8)
                 .contains("A new baseline has been created."));
     }
@@ -80,7 +98,7 @@ class MainTest {
         assertFalse(Files.exists(baselineFile));
         assertArrayEquals(damagedBackup, Files.readAllBytes(backupFile));
         assertTrue(errors.toString(StandardCharsets.UTF_8)
-                .contains("Could not recover baseline from backup"));
+                .contains("Baseline is not authenticated"));
     }
 
     @Test
@@ -92,7 +110,11 @@ class MainTest {
         Main.main(new String[] {"scan"});
 
         assertTrue(Files.isRegularFile(temporaryDirectory.resolve("baseline.txt")));
+        assertTrue(Files.isRegularFile(temporaryDirectory.resolve("baseline.txt.hmac")));
         assertFalse(Files.exists(temporaryDirectory.resolve("baseline.txt.bak")));
+        assertEquals(BaselineHmacService.State.VERIFIED,
+                new BaselineHmacService(BaselineKeyStore.forCurrentUser())
+                        .verify(temporaryDirectory.resolve("baseline.txt")).state());
         assertTrue(output.toString(StandardCharsets.UTF_8)
                 .contains("A new baseline has been created."));
     }
@@ -167,10 +189,15 @@ class MainTest {
     private ByteArrayOutputStream captureConsole(Path applicationDirectory) {
         previousBaseDirectory =
                 System.getProperty(ApplicationConfiguration.BASE_DIRECTORY_PROPERTY);
+        previousKeyFile = System.getProperty(BaselineKeyStore.KEY_FILE_PROPERTY);
         previousOut = System.out;
         previousErr = System.err;
         System.setProperty(ApplicationConfiguration.BASE_DIRECTORY_PROPERTY,
                 applicationDirectory.toString());
+        testKeyDirectory = temporaryDirectory.resolveSibling(
+                temporaryDirectory.getFileName() + ".fim-test-secrets");
+        System.setProperty(BaselineKeyStore.KEY_FILE_PROPERTY,
+                testKeyDirectory.resolve("baseline-hmac.key").toString());
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         PrintStream stream = new PrintStream(output, true, StandardCharsets.UTF_8);
         System.setOut(stream);

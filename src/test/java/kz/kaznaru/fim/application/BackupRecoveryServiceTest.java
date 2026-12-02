@@ -86,6 +86,24 @@ class BackupRecoveryServiceTest {
     }
 
     @Test
+    void refusesToCreateBackupWhenProtectedFileDiffersFromBaseline() throws Exception {
+        Fixture fixture = fixture("document.txt");
+        Path monitoredFile = fixture.configuration().monitoredDirectory().resolve("document.txt");
+        Files.writeString(monitoredFile, "changed after baseline creation");
+
+        IOException failure = assertThrows(IOException.class,
+                () -> fixture.backupService().createBackup());
+
+        assertTrue(failure.getMessage().startsWith("Protected file differs from Baseline:"));
+        assertTrue(failure.getMessage().contains(monitoredFile.toString()));
+        assertTrue(fixture.backupService().listBackups().isEmpty(),
+                "A rejected backup must not be published in Backup History");
+        assertTrue(fixture.eventTypes().contains(EventType.BACKUP_FAILED));
+        assertEquals("changed after baseline creation", Files.readString(monitoredFile),
+                "Backup validation must not modify the monitored file");
+    }
+
+    @Test
     void restoresChangedFileOnlyAfterConfirmationAndRecordsHistory() throws Exception {
         Fixture fixture = fixture("document.txt");
         BackupManifest manifest = fixture.backupService().createBackup();
