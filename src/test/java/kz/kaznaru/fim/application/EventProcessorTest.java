@@ -71,7 +71,7 @@ class EventProcessorTest {
         Files.writeString(changed, "changed contents");
         processor.process(new FileWatchEvent(changed, FileWatchEvent.Kind.MODIFY, null));
 
-        assertEquals(List.of(changed.toAbsolutePath().normalize()), checker.hashedPaths());
+        assertOnlyPhysicalFileHashed(changed, checker);
         assertEquals(FileStatus.MODIFIED,
                 fileRepository.findByPath(root.toString(), key(changed)).orElseThrow().status());
         assertEquals(FileStatus.SAFE,
@@ -87,7 +87,7 @@ class EventProcessorTest {
 
         processor.process(new FileWatchEvent(created, FileWatchEvent.Kind.CREATE, null));
 
-        assertEquals(List.of(created.toAbsolutePath().normalize()), checker.hashedPaths());
+        assertOnlyPhysicalFileHashed(created, checker);
         assertEquals(FileStatus.NEW,
                 fileRepository.findByPath(root.toString(), key(created)).orElseThrow().status());
         assertEquals(List.of(EventType.NEW), eventTypes(created));
@@ -195,8 +195,7 @@ class EventProcessorTest {
             @Override
             public String getCurrentHash(Path filePath) throws IOException {
                 hashAttempts.incrementAndGet();
-                if (filePath.toAbsolutePath().normalize()
-                        .equals(file.toAbsolutePath().normalize())) {
+                if (filePath.toRealPath().equals(file.toRealPath())) {
                     throw new AccessDeniedException(filePath.toString());
                 }
                 return super.getCurrentHash(filePath);
@@ -332,6 +331,14 @@ class EventProcessorTest {
 
     private String key(Path path) {
         return path.toAbsolutePath().normalize().toString();
+    }
+
+    private void assertOnlyPhysicalFileHashed(
+            Path expectedFile, CountingIntegrityChecker checker) throws IOException {
+        List<Path> hashedPaths = checker.hashedPaths();
+        assertEquals(1, hashedPaths.size(), "Exactly one file should be hashed");
+        assertEquals(expectedFile.toRealPath(), hashedPaths.get(0).toRealPath(),
+                "The changed physical file should be hashed, regardless of its path spelling");
     }
 
     private static class CountingIntegrityChecker extends IntegrityChecker {
