@@ -1,6 +1,6 @@
 name: Java CI
 
-on:
+'on':
   push:
   pull_request:
   workflow_dispatch:
@@ -10,24 +10,15 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Build and test on ${{ matrix.name }}
+    name: Build and test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows
-            os: windows-latest
-            shell: pwsh
-            wrapper: .\mvnw.cmd
-          - name: Ubuntu
-            os: ubuntu-latest
-            shell: bash
-            wrapper: xvfb-run -a ./mvnw
-          - name: macOS
-            os: macos-latest
-            shell: bash
-            wrapper: ./mvnw
+        os:
+          - windows-latest
+          - ubuntu-latest
+          - macos-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -46,6 +37,17 @@ jobs:
         if: runner.os != 'Windows'
         run: chmod +x mvnw
 
-      - name: Verify project with Maven Wrapper
-        shell: ${{ matrix.shell }}
-        run: ${{ matrix.wrapper }} --batch-mode --no-transfer-progress clean verify
+      - name: Verify project with Maven Wrapper (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\mvnw.cmd --batch-mode --no-transfer-progress clean verify
+
+      - name: Verify project with Maven Wrapper (Ubuntu / JavaFX)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: xvfb-run -a ./mvnw --batch-mode --no-transfer-progress clean verify
+
+      - name: Verify project with Maven Wrapper (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: ./mvnw --batch-mode --no-transfer-progress clean verify
