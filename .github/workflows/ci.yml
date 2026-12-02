@@ -1,6 +1,6 @@
 name: Java CI
 
-on:
+'on':
   push:
   pull_request:
   workflow_dispatch:
@@ -10,17 +10,44 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+          - macos-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Temurin JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
+          cache-dependency-path: |
+            pom.xml
+            .mvn/wrapper/maven-wrapper.properties
 
-      - name: Verify project
+      - name: Make Maven Wrapper executable on Unix
+        if: runner.os != 'Windows'
+        run: chmod +x mvnw
+
+      - name: Verify project with Maven Wrapper (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: .\mvnw.cmd --batch-mode --no-transfer-progress clean verify
+
+      - name: Verify project with Maven Wrapper (Ubuntu / JavaFX)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: xvfb-run -a ./mvnw --batch-mode --no-transfer-progress clean verify
+
+      - name: Verify project with Maven Wrapper (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: ./mvnw --batch-mode --no-transfer-progress clean verify

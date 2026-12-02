@@ -10,8 +10,6 @@ import kz.kaznaru.fim.model.ScanReport;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -63,7 +61,7 @@ public class EventProcessor {
                 persistenceService, "persistenceService");
     }
 
-    public void process(FileWatchEvent event) throws IOException, SQLException {
+    public synchronized void process(FileWatchEvent event) throws IOException, SQLException {
         Objects.requireNonNull(event, "event");
         if (baselineCoordinator == null) {
             process(event, baseline);
@@ -77,18 +75,27 @@ public class EventProcessor {
 
     private void process(FileWatchEvent event, Map<String, String> activeBaseline)
             throws IOException, SQLException {
-        if (event.kind() == FileWatchEvent.Kind.ERROR) {
-            ScanReport report = directoryScanner.scan(monitoredRoot, activeBaseline);
-            List<FileScanResult> results = new ArrayList<>(report.results());
-            results.add(new FileScanResult(event.path(),
-                    FileStatus.ERROR, event.details()));
-            persistenceService.persist(monitoredRoot, new ScanReport(List.copyOf(results)));
-            return;
+        switch (event.kind()) {
+            case OVERFLOW -> reconcile(activeBaseline);
+            case ERROR -> {
+                Path path = normalizeEventPath(event.path());
+                persistenceService.persistObservation(monitoredRoot,
+                        new FileScanResult(path, FileStatus.ERROR, event.details(), null,
+                                activeBaseline.get(path.toString())));
+            }
+            case CREATE, MODIFY, DELETE -> {
+                Path path = normalizeEventPath(event.path());
+                var observation = directoryScanner.scanFile(
+                        monitoredRoot, path, activeBaseline);
+                if (observation.isPresent()) {
+                    persistenceService.persistObservation(monitoredRoot,
+                            observation.orElseThrow());
+                }
+            }
         }
-        reconcile(activeBaseline);
     }
 
-    public void reconcile() throws IOException, SQLException {
+    public synchronized void reconcile() throws IOException, SQLException {
         if (baselineCoordinator == null) {
             reconcile(baseline);
             return;
@@ -99,14 +106,14 @@ public class EventProcessor {
         }
     }
 
-    ScanReport reconcile(BaselineRuntimeCoordinator.OperationLease lease)
+    synchronized ScanReport reconcile(BaselineRuntimeCoordinator.OperationLease lease)
             throws IOException, SQLException {
         BaselineSnapshot snapshot = lease.snapshot();
         validateSnapshotRoot(snapshot);
         return reconcile(snapshot.entries());
     }
 
-    void reconcileDuringMaintenance(BaselineRuntimeCoordinator.MaintenanceToken token)
+    synchronized void reconcileDuringMaintenance(BaselineRuntimeCoordinator.MaintenanceToken token)
             throws IOException, SQLException {
         if (baselineCoordinator == null) {
             throw new IllegalStateException(
@@ -122,6 +129,16 @@ public class EventProcessor {
         ScanReport report = directoryScanner.scan(monitoredRoot, activeBaseline);
         persistenceService.persist(monitoredRoot, report);
         return report;
+    }
+
+    private Path normalizeEventPath(Path path) {
+        Path normalized = Objects.requireNonNull(path, "event.path")
+                .toAbsolutePath().normalize();
+        if (!normalized.startsWith(monitoredRoot)) {
+            throw new IllegalArgumentException(
+                    "Changed path is outside the monitored root: " + normalized);
+        }
+        return normalized;
     }
 
     private void validateSnapshotRoot(BaselineSnapshot snapshot) {

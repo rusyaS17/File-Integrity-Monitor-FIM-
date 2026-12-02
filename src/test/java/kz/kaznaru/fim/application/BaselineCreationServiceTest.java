@@ -3,6 +3,8 @@ package kz.kaznaru.fim.application;
 import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.core.BaselineSnapshot;
 import kz.kaznaru.fim.core.HashCalculator;
+import kz.kaznaru.fim.security.BaselineHmacService;
+import kz.kaznaru.fim.security.BaselineKeyStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -27,7 +29,7 @@ class BaselineCreationServiceTest {
         BaselineManager manager = new BaselineManager();
 
         BaselineCreationResult result =
-                new BaselineCreationService(configuration, manager).createInitialBaseline();
+                service(configuration, manager).createInitialBaseline();
 
         assertEquals(BaselineStatus.State.ACTIVE, result.status().state());
         assertTrue(result.status().primaryFileExists());
@@ -38,6 +40,8 @@ class BaselineCreationServiceTest {
                         .normalize().toString()));
         assertTrue(Files.readString(configuration.baselineFile())
                 .startsWith(BaselineManager.VERSION_HEADER + System.lineSeparator()));
+        assertEquals(BaselineHmacService.State.VERIFIED,
+                hmacService().verify(configuration.baselineFile()).state());
         assertTrue(result.cleanupWarnings().isEmpty());
     }
 
@@ -51,7 +55,7 @@ class BaselineCreationServiceTest {
         byte[] primaryBefore = Files.readAllBytes(configuration.baselineFile());
 
         IOException exception = assertThrows(IOException.class,
-                () -> new BaselineCreationService(configuration, new BaselineManager())
+                () -> service(configuration, new BaselineManager())
                         .createInitialBaseline());
 
         assertTrue(exception.getMessage().contains(configuration.baselineFile().toString()));
@@ -70,7 +74,7 @@ class BaselineCreationServiceTest {
         Files.write(backupFile, backupBytes);
 
         IOException exception = assertThrows(IOException.class,
-                () -> new BaselineCreationService(configuration, new BaselineManager())
+                () -> service(configuration, new BaselineManager())
                         .createInitialBaseline());
 
         assertTrue(exception.getMessage().contains(backupFile.toString()));
@@ -86,7 +90,7 @@ class BaselineCreationServiceTest {
         BaselineManager manager = new BaselineManager();
 
         assertThrows(IOException.class,
-                () -> new BaselineCreationService(configuration, manager)
+                () -> service(configuration, manager)
                         .createInitialBaseline());
 
         assertTrue(manager.getBaselineEntries().isEmpty());
@@ -104,7 +108,8 @@ class BaselineCreationServiceTest {
                 new BaselineSnapshot(
                         configuration.monitoredDirectory(), java.util.Map.of()));
         BaselineCreationService service = new BaselineCreationService(
-                configuration, new BaselineManager(), coordinator, null);
+                configuration, new BaselineManager(), coordinator, null,
+                hmacService(), null);
 
         assertThrows(IOException.class, service::createInitialBaseline);
 
@@ -118,6 +123,19 @@ class BaselineCreationServiceTest {
     }
 
     private ApplicationConfiguration configuration() {
-        return ApplicationConfiguration.forDirectory(temporaryDirectory);
+        return ApplicationConfiguration.forDirectory(temporaryDirectory.resolve("application"));
+    }
+
+    private BaselineCreationService service(
+            ApplicationConfiguration configuration, BaselineManager manager) {
+        return new BaselineCreationService(configuration, manager,
+                new BaselineRuntimeCoordinator(new BaselineSnapshot(
+                        configuration.monitoredDirectory(), java.util.Map.of())),
+                null, hmacService(), null);
+    }
+
+    private BaselineHmacService hmacService() {
+        return new BaselineHmacService(new BaselineKeyStore(
+                temporaryDirectory.resolve("test-secrets").resolve("baseline-hmac.key")));
     }
 }

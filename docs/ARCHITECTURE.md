@@ -53,7 +53,8 @@ flowchart TB
     FileRepo --> DB
     EventRepo --> DB
     DB --> SQLite
-    Baseline --> BaselineFiles[baseline.txt, .bak, transaction journal]
+        Baseline --> BaselineFiles[baseline.txt, .hmac sidecar, .bak, transaction journal]
+        Baseline --> HmacKey[Per-user HMAC key outside application data]
 ```
 
 ## Layer Responsibilities
@@ -75,6 +76,7 @@ The `application` package coordinates use cases without owning JavaFX widgets or
 - `EventProcessor` for reconciling watcher notifications with current filesystem state.
 - `ScanPersistenceService` for atomic persistence of observed state and event transitions.
 - `BaselineCreationService` for the protected initial-baseline workflow.
+- `BaselineHmacService` and `BaselineIntegrityGuard` for Baseline authentication and fail-closed runtime checks.
 - `BackupService`, `BackupVerificationService`, and `RestoreService` for manifest-backed copies of active Baseline files, integrity checks, and guarded restoration.
 - `ScanJobService` for bounded asynchronous API scans and their in-memory status.
 - `BackgroundTaskService` for a bounded executor used by desktop background operations.
@@ -88,7 +90,7 @@ The `core` package contains filesystem and baseline operations:
 - `WatchEventDebouncer` coalesces rapid modify notifications by normalized path.
 - `DirectoryScanner` walks the monitored tree and compares SHA-256 hashes with an immutable baseline snapshot.
 - `HashCalculator` streams file bytes into the JDK SHA-256 `MessageDigest`; it does not load an entire file into memory.
-- `BaselineManager` reads and validates the versioned baseline format and can restore a valid `.bak` when the primary is missing or invalid.
+- `BaselineManager` reads and validates the versioned baseline format. The desktop and console startup paths authenticate primary bytes before asking it to parse them; they do not load an unauthenticated `.bak` as a fallback.
 - `BaselineFileTransaction` stages baseline writes, records a same-directory journal, preserves the prior primary as a backup during replacement, and exposes inspection and recovery operations.
 
 ### Persistence Layer
@@ -130,8 +132,13 @@ sequenceDiagram
     WS->>Mon: normalized path and event kind
     Mon->>Mon: debounce MODIFY, serialize processing
     Mon->>EP: process notification
-    EP->>DS: reconcile full monitored tree against baseline
-    DS-->>EP: current file statuses and hashes
+    alt ordinary CREATE / MODIFY / DELETE
+        EP->>DS: hash only the affected regular file
+        DS-->>EP: current file status and hash
+    else OVERFLOW
+        EP->>DS: scan the full monitored tree
+        DS-->>EP: current tree statuses and hashes
+    end
     EP->>SP: persist scan report
     SP->>DB: read previous path state
     SP->>DB: upsert current state and append transitions in one transaction
@@ -139,7 +146,7 @@ sequenceDiagram
     Note over Mon,DS: Periodic full reconciliation repairs missed watcher notifications.
 ```
 
-Most watcher event kinds are treated as a reason to reconcile rather than trusted as a complete description of the final file state. A `WatchService` overflow is also reconciled. `MonitoringService` serializes event, scheduled, and manual scan processing through one lock. A reconciliation runs immediately when monitoring starts and then every configured interval (30 seconds by default).
+For ordinary `CREATE`, `MODIFY`, and `DELETE` notifications, `EventProcessor` normalizes and validates the path, rejects directories and paths outside the monitored root, then hashes only that file if it still exists. A file that disappears before processing is reconciled as a deletion using its prior SQLite observation. Repeated notifications for unchanged content do not append duplicate change events. A `WatchService` `OVERFLOW` triggers a full tree scan because notifications may have been lost. Startup, manual scans, and periodic reconciliation also use a full scan. `MonitoringService` serializes event, scheduled, and manual scan processing through one lock. Periodic reconciliation runs every configured interval (30 seconds by default).
 
 ### Event Type and File Status
 
@@ -156,17 +163,23 @@ For example, a file absent from the baseline can have `EventType.MODIFIED` and `
 
 `DirectoryScanner` obtains the baseline hash for each normalized path, reads the current file through `HashCalculator`, and returns a scan result. Missing baseline paths become `DELETED`; paths absent from the baseline become `NEW`; matching hashes become `SAFE`; mismatches become `MODIFIED`; read failures become `ERROR`.
 
-The baseline is a local, versioned text file (`#FIM_BASELINE_V2`) containing normalized absolute paths and hashes. It is an integrity reference, not a signed or encrypted trust store. A user or process with write access to both the baseline and monitored directory can change both.
+The baseline remains a local, versioned text file (`#FIM_BASELINE_V2`) containing normalized absolute paths and SHA-256 hashes. `BaselineHmacService` authenticates the exact on-disk byte sequence with JDK `Mac` using `HmacSHA256`. The lowercase 32-byte MAC is stored separately in `baseline.txt.hmac` with a version marker; the signature is not inserted into or used to rewrite the Baseline. The verifier rejects missing, malformed, unreadable, or mismatching signatures and compares MAC bytes with `MessageDigest.isEqual`.
+
+The HMAC key is 256 random bits and is not stored under the project, application data, or monitored directory. The default per-user locations are `%LOCALAPPDATA%/FIM SENTINEL/baseline-hmac.key` on Windows, `~/Library/Application Support/FIM SENTINEL/baseline-hmac.key` on macOS, and `$XDG_CONFIG_HOME/fim-sentinel/baseline-hmac.key` or `~/.config/fim-sentinel/baseline-hmac.key` on Linux. The key directory and file are restricted to the current owner with Windows ACLs or POSIX owner-only permissions (`700` directory and `600` file). If a filesystem cannot enforce or validate these permissions, key use fails closed. An existing key with invalid data or broad permissions is not silently replaced or repaired.
+
+The key is a protected per-user file, not a native hardware-backed or operating-system secret-store entry. HMAC detects a changed Baseline only while an attacker cannot read or replace the key. It does not encrypt the file or protect against an administrator, malware running as the same user, or another process with equivalent rights that can read the key and replace both Baseline and signature. The mechanism does not authenticate SQLite, Backup manifests, or the monitored files; SHA-256 comparisons still determine whether those files match the authenticated Baseline.
+
+`BaselineIntegrityGuard` rechecks the on-disk signature before ordinary runtime leases are granted. `BaselineRuntimeCoordinator` blocks operations after a failed check. That gate covers manual, periodic, and WatchService scans, Dashboard and current-file status queries, API file queries, Backup creation, and Restore. History reads remain available so the security incident can be reviewed. Invalid or missing authentication is recorded as an existing standalone `ERROR` event whose details start with `SECURITY:`; the SQLite schema and prior event rows are unchanged. When authentication fails, cached file-state views are cleared or rejected so they do not present old `SAFE` states as current.
 
 ## Baseline Lifecycle and Backup Recovery
 
-1. The desktop startup inspects transaction-journal artifacts before opening the database. If a transaction is unfinished or orphaned, startup stops and preserves the artifacts for explicit recovery.
-2. A valid primary baseline is loaded into `BaselineManager` and published through `BaselineRuntimeCoordinator`.
-3. If the primary is missing or invalid and a valid `.bak` exists, `BaselineManager` restores the backup through a staged file and then loads it. The status is reported as recovered.
-4. `BaselineCreationService` creates only an initial baseline. It rejects either an existing primary or backup, quiesces operations, prepares a candidate snapshot, commits it through `BaselineFileTransaction`, and then publishes it.
-5. Ordinary scans do not rewrite the baseline.
+1. Desktop and console startup inspect transaction-journal artifacts before using a Baseline. If a transaction is unfinished or orphaned, startup stops and preserves the artifacts for explicit recovery.
+2. If the primary file has a valid HMAC, its authenticated bytes are parsed into `BaselineManager` and the immutable snapshot is published through `BaselineRuntimeCoordinator`. A missing or invalid signature, missing key, invalid key, or invalid authenticated format leaves the manager empty and trusted operations blocked.
+3. A legacy Baseline without a signature is shown as `LEGACY_UNVERIFIED`; it is never loaded for trusted scanning. The UI offers **Sign Existing Baseline** only for this unsigned state. After confirmation, the service validates the existing format, signs the exact reviewed bytes, checks the saved signature, and publishes the snapshot. `baseline.txt` is not rewritten. The confirmation is an explicit user attestation that the existing contents are trusted; HMAC cannot determine whether the file was tampered with before migration.
+4. A signature mismatch or missing key does not expose a migration action and never generates a replacement key. Restore the trusted key and Baseline from a known-good source. A `.bak` without its own authenticated signature is not automatically accepted or restored. Baseline transaction journal recovery remains separate and must be resolved explicitly.
+5. `BaselineCreationService` creates only an initial Baseline. It rejects existing primary, backup, or signature artifacts, prepares the snapshot, commits `baseline.txt`, creates the key only if necessary, writes `baseline.txt.hmac`, verifies it, and only then publishes the snapshot. Ordinary scans do not rewrite either file.
 
-The transaction implementation can preserve the previous primary as `.bak` during an authorized replacement transaction. The current desktop workflow is initial-only and therefore does not create a backup during normal scanning or initial creation. The console uses the same initial-baseline service and also inspects unfinished transaction artifacts before modifying runtime state.
+The transaction implementation can preserve the previous primary as `.bak` during an authorized replacement transaction. The current desktop workflow is initial-only and therefore does not create a backup during normal scanning or initial creation. `BaselineFileTransaction` does not itself authenticate `.bak`; production startup therefore refuses automatic fallback to an unsigned backup. The console uses the same authenticated initial-baseline service and verifies the HMAC before scanning or monitoring.
 
 Journal recovery is intentionally distinct from loading `.bak`: `BaselineFileTransaction.inspectRecovery()` reports pending journal state, while `recover()` resolves a recorded transaction. The desktop UI and REST API do not expose a recovery action; this currently requires an explicit application-level recovery invocation.
 
@@ -184,6 +197,7 @@ The default database is `<base directory>/fim.db`. `monitored_files` has a uniqu
 | Watch debounce | `fim.watch-debounce-ms` | `FIM_WATCH_DEBOUNCE_MS` | 250 ms |
 | Reconciliation interval | `fim.reconciliation-interval-ms` | `FIM_RECONCILIATION_INTERVAL_MS` | 30,000 ms |
 | API port | `fim.api.port` | `FIM_API_PORT` | 8080 |
+| HMAC key file | `fim.baseline-key-file` | — | Per-user OS configuration directory |
 
 The API address is fixed at `127.0.0.1`. Port `0` can be configured to let the operating system select an available port; Settings displays the bound port.
 
@@ -191,9 +205,12 @@ For base directory `<base>`:
 
 - monitored root: `<base>/monitored/`
 - primary baseline: `<base>/baseline.txt`
+- HMAC signature: `<base>/baseline.txt.hmac`
 - backup: `<base>/baseline.txt.bak`
 - SQLite: `<base>/fim.db`
 - file backups: `<base>/backups/backup-<UTC timestamp>-<unique suffix>/`
+
+If `fim.baseline-key-file` is set, the path must remain outside `<base>` and point to a file whose containing directory and key are restricted to the current owner. The application refuses to use a key under the application data directory.
 
 ## Backup & Recovery
 

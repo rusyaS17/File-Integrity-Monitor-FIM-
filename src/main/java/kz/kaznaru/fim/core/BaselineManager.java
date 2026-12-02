@@ -177,6 +177,20 @@ public class BaselineManager {
         throw primaryFailure;
     }
 
+    /** Loads exact bytes that were already authenticated by the caller. */
+    public synchronized void loadBaselineBytes(byte[] baselineBytes, Path monitoredRoot)
+            throws IOException {
+        Objects.requireNonNull(baselineBytes, "baselineBytes");
+        Path normalizedMonitoredRoot = Objects.requireNonNull(monitoredRoot, "monitoredRoot")
+                .toAbsolutePath().normalize();
+        Map<String, String> loaded = parseBaseline(
+                baselineBytes, normalizedMonitoredRoot, "authenticated Baseline bytes");
+        baseline.clear();
+        baseline.putAll(loaded);
+        baselineRoot = normalizedMonitoredRoot;
+        recoveredFromBackup = false;
+    }
+
     /** Publishes a fully prepared snapshot after its disk transaction has committed. */
     public synchronized void activateSnapshot(BaselineSnapshot snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
@@ -217,7 +231,15 @@ public class BaselineManager {
     }
 
     private Map<String, String> parseBaseline(Path baselineFile, Path root) throws IOException {
-        List<String> lines = Files.readAllLines(baselineFile, StandardCharsets.UTF_8);
+        return parseBaseline(Files.readAllBytes(baselineFile), root, baselineFile.toString());
+    }
+
+    private Map<String, String> parseBaseline(byte[] bytes, Path root, String source)
+            throws IOException {
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        List<String> lines = text.isEmpty()
+                ? List.of()
+                : java.util.Arrays.asList(text.split("\\R", -1));
         if (lines.isEmpty()) {
             return new LinkedHashMap<>();
         }
@@ -235,7 +257,7 @@ public class BaselineManager {
             String[] parts = line.split("\\|", 2);
             if (parts.length != 2 || !parts[1].matches("(?i)[0-9a-f]{64}")) {
                 throw new IOException("Invalid baseline entry at line " + (lineIndex + 1)
-                        + " in " + baselineFile);
+                        + " in " + source);
             }
 
             try {
@@ -292,7 +314,8 @@ public class BaselineManager {
         return serializeEntries(baselineRoot, baseline);
     }
 
-    static byte[] serializeSnapshot(BaselineSnapshot snapshot) {
+    public static byte[] serializeSnapshot(BaselineSnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
         Map<String, String> sortedEntries = new TreeMap<>(snapshot.entries());
         return serializeEntries(snapshot.monitoredRoot(), sortedEntries)
                 .getBytes(StandardCharsets.UTF_8);

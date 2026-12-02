@@ -217,11 +217,13 @@ public final class MonitoringService implements AutoCloseable {
             closeResources();
             Throwable closeFailure = lastFailure != failureBeforeStop ? lastFailure : null;
             try {
-                if (reconcileFinalState) {
+                if (reconcileFinalState && baselineCoordinator.integrityTrusted()) {
                     synchronized (processingLock) {
                         eventProcessor.reconcileDuringMaintenance(token);
                         finalReconciliationRequired = false;
                     }
+                } else if (!baselineCoordinator.integrityTrusted()) {
+                    finalReconciliationRequired = false;
                 }
             } catch (IOException | java.sql.SQLException | RuntimeException failure) {
                 if (closeFailure != null && closeFailure != failure) {
@@ -345,7 +347,11 @@ public final class MonitoringService implements AutoCloseable {
             }
         }
         if (debouncer != null) {
-            debouncer.close();
+            try {
+                debouncer.close();
+            } catch (RuntimeException exception) {
+                reportFailure(exception);
+            }
         }
         if (watcherExecutor != null) {
             watcherExecutor.shutdown();

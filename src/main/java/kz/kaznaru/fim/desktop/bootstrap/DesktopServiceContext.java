@@ -4,10 +4,14 @@ import kz.kaznaru.fim.application.ApplicationConfiguration;
 import kz.kaznaru.fim.application.ApiQueryService;
 import kz.kaznaru.fim.application.BaselineCreationResult;
 import kz.kaznaru.fim.application.BaselineCreationService;
+import kz.kaznaru.fim.application.BaselineUpdatePreview;
+import kz.kaznaru.fim.application.BaselineUpdateResult;
+import kz.kaznaru.fim.application.BaselineUpdateService;
 import kz.kaznaru.fim.application.BaselineStatus;
 import kz.kaznaru.fim.application.BaselineStatusQueryService;
 import kz.kaznaru.fim.application.BackgroundTaskService;
 import kz.kaznaru.fim.application.BaselineRuntimeCoordinator;
+import kz.kaznaru.fim.application.BaselineIntegrityGuard;
 import kz.kaznaru.fim.application.BackupService;
 import kz.kaznaru.fim.application.BackupVerificationService;
 import kz.kaznaru.fim.application.DashboardQueryService;
@@ -40,6 +44,8 @@ import kz.kaznaru.fim.model.BackupSummary;
 import kz.kaznaru.fim.model.BackupVerificationResult;
 import kz.kaznaru.fim.model.RestoreResult;
 import kz.kaznaru.fim.model.ScanReport;
+import kz.kaznaru.fim.security.BaselineHmacService;
+import kz.kaznaru.fim.security.BaselineKeyStore;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -62,7 +68,10 @@ public final class DesktopServiceContext implements AutoCloseable {
     private final DatabaseManager databaseManager;
     private final BaselineManager baselineManager;
     private final BaselineRuntimeCoordinator baselineRuntimeCoordinator;
+    private final BaselineHmacService baselineHmacService;
+    private final BaselineIntegrityGuard baselineIntegrityGuard;
     private final BaselineCreationService baselineCreationService;
+    private final BaselineUpdateService baselineUpdateService;
     private final BaselineStatusQueryService baselineStatusQueryService;
     private final ApiQueryService apiQueryService;
     private final EventHistoryQueryService eventHistoryQueryService;
@@ -88,7 +97,20 @@ public final class DesktopServiceContext implements AutoCloseable {
 
     public DesktopServiceContext(ApplicationConfiguration configuration)
             throws IOException, SQLException {
+        this(configuration, BaselineKeyStore.forCurrentUser());
+    }
+
+    /** Allows tests and embedded deployments to provide an isolated per-user key location. */
+    public DesktopServiceContext(
+            ApplicationConfiguration configuration, BaselineKeyStore baselineKeyStore)
+            throws IOException, SQLException {
         this.configuration = Objects.requireNonNull(configuration, "configuration");
+        Objects.requireNonNull(baselineKeyStore, "baselineKeyStore");
+        Path configuredKey = baselineKeyStore.keyFile();
+        if (configuredKey.startsWith(configuration.applicationDirectory().toAbsolutePath()
+                .normalize())) {
+            throw new IOException("Baseline HMAC key must be stored outside the application directory");
+        }
         apiPort = configuration.apiPort();
         Files.createDirectories(configuration.monitoredDirectory());
 
@@ -108,15 +130,57 @@ public final class DesktopServiceContext implements AutoCloseable {
                 new DatabaseManager(configuration.databaseFile());
         initializedDatabaseManager.initializeSchema();
 
+        EventRepository initializedEventRepository =
+                new EventRepository(initializedDatabaseManager);
+        BaselineHmacService initializedBaselineHmacService =
+                new BaselineHmacService(baselineKeyStore);
         BaselineManager initializedBaselineManager = new BaselineManager();
-        initializedBaselineManager.loadBaselineIfPresent(
-                configuration.baselineFile(), configuration.monitoredDirectory());
+        Path baselineFile = configuration.baselineFile().toAbsolutePath().normalize();
+        Path baselineBackup = baselineFile.resolveSibling(
+                baselineFile.getFileName() + BaselineManager.BACKUP_SUFFIX);
+        boolean baselineArtifactsExist = Files.exists(baselineFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(baselineBackup, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(initializedBaselineHmacService.signatureFile(baselineFile),
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        BaselineHmacService.Verification initialVerification =
+                initializedBaselineHmacService.verify(baselineFile);
+        if (initialVerification.verified()) {
+            try {
+                initializedBaselineManager.loadBaselineBytes(
+                        initialVerification.baselineBytes(), configuration.monitoredDirectory());
+            } catch (IOException invalidFormat) {
+                initialVerification = new BaselineHmacService.Verification(
+                        BaselineHmacService.State.INVALID_BASELINE,
+                        initialVerification.baselineBytes(),
+                        "Authenticated Baseline has an invalid format");
+            }
+        }
+        boolean initialIntegrityTrusted = !baselineArtifactsExist
+                || initialVerification.verified();
+        BaselineIntegrityGuard initializedBaselineIntegrityGuard =
+                new BaselineIntegrityGuard(
+                        initializedBaselineHmacService,
+                        baselineFile,
+                        configuration.monitoredDirectory(),
+                        baselineArtifactsExist,
+                        initializedEventRepository);
+        if (!initialIntegrityTrusted) {
+            initializedBaselineIntegrityGuard.recordStartupFailure(initialVerification);
+        }
         BaselineRuntimeCoordinator initializedBaselineRuntimeCoordinator =
                 new BaselineRuntimeCoordinator(new BaselineSnapshot(
                         configuration.monitoredDirectory(),
-                        initializedBaselineManager.getBaselineEntries()));
+                        initializedBaselineManager.getBaselineEntries()),
+                        initialIntegrityTrusted,
+                        initializedBaselineIntegrityGuard::verifyBeforeOperation);
+        if (!initialIntegrityTrusted) {
+            initializedBaselineRuntimeCoordinator.blockForIntegrityFailure(
+                    "Baseline integrity check failed (" + initialVerification.state() + "): "
+                            + initialVerification.detail());
+        }
         BaselineStatusQueryService initializedBaselineStatusQueryService =
-                new BaselineStatusQueryService(configuration, initializedBaselineManager);
+                new BaselineStatusQueryService(configuration, initializedBaselineManager,
+                        initializedBaselineHmacService, initializedBaselineRuntimeCoordinator);
 
         DirectoryScanner initializedDirectoryScanner = new DirectoryScanner();
         ScanPersistenceService initializedPersistenceService =
@@ -125,8 +189,6 @@ public final class DesktopServiceContext implements AutoCloseable {
                 new DashboardQueryService(initializedDatabaseManager);
         FileRepository initializedFileRepository =
                 new FileRepository(initializedDatabaseManager);
-        EventRepository initializedEventRepository =
-                new EventRepository(initializedDatabaseManager);
         HashCalculator initializedHashCalculator = new HashCalculator();
         EventHistoryQueryService initializedEventHistoryQueryService =
                 new EventHistoryQueryService(
@@ -166,7 +228,12 @@ public final class DesktopServiceContext implements AutoCloseable {
                 initializedMonitoringService::scanManually);
         BaselineCreationService initializedBaselineCreationService =
                 new BaselineCreationService(configuration, initializedBaselineManager,
-                        initializedBaselineRuntimeCoordinator, initializedMonitoringService);
+                        initializedBaselineRuntimeCoordinator, initializedMonitoringService,
+                        initializedBaselineHmacService, initializedBaselineIntegrityGuard);
+        BaselineUpdateService initializedBaselineUpdateService =
+                new BaselineUpdateService(configuration, initializedBaselineManager,
+                        initializedBaselineRuntimeCoordinator, initializedMonitoringService,
+                        initializedBaselineHmacService, initializedBaselineIntegrityGuard);
         BackupService initializedBackupService = new BackupService(
                 configuration, initializedBaselineRuntimeCoordinator,
                 initializedHashCalculator, initializedEventRepository);
@@ -180,7 +247,10 @@ public final class DesktopServiceContext implements AutoCloseable {
         databaseManager = initializedDatabaseManager;
         baselineManager = initializedBaselineManager;
         baselineRuntimeCoordinator = initializedBaselineRuntimeCoordinator;
+        baselineHmacService = initializedBaselineHmacService;
+        baselineIntegrityGuard = initializedBaselineIntegrityGuard;
         baselineCreationService = initializedBaselineCreationService;
+        baselineUpdateService = initializedBaselineUpdateService;
         baselineStatusQueryService = initializedBaselineStatusQueryService;
         apiQueryService = initializedApiQueryService;
         eventHistoryQueryService = initializedEventHistoryQueryService;
@@ -215,6 +285,10 @@ public final class DesktopServiceContext implements AutoCloseable {
 
     public BaselineRuntimeCoordinator baselineRuntimeCoordinator() {
         return baselineRuntimeCoordinator;
+    }
+
+    public BaselineHmacService baselineHmacService() {
+        return baselineHmacService;
     }
 
     public BaselineStatusQueryService baselineStatusQueryService() {
@@ -263,6 +337,34 @@ public final class DesktopServiceContext implements AutoCloseable {
         return backgroundTaskService.submit(() -> {
             ensureOpen();
             return baselineCreationService.createInitialBaseline();
+        });
+    }
+
+    public BackgroundTaskService.TaskHandle<BaselineCreationResult>
+            migrateUnsignedBaselineAsync() {
+        ensureOpen();
+        return backgroundTaskService.submit(() -> {
+            ensureOpen();
+            return baselineCreationService.migrateUnsignedBaseline();
+        });
+    }
+
+    public BackgroundTaskService.TaskHandle<BaselineUpdatePreview>
+            prepareBaselineUpdateAsync() {
+        ensureOpen();
+        return backgroundTaskService.submit(() -> {
+            ensureOpen();
+            return baselineUpdateService.prepareReview();
+        });
+    }
+
+    public BackgroundTaskService.TaskHandle<BaselineUpdateResult>
+            updateBaselineAsync(BaselineUpdatePreview review) {
+        ensureOpen();
+        Objects.requireNonNull(review, "review");
+        return backgroundTaskService.submit(() -> {
+            ensureOpen();
+            return baselineUpdateService.update(review);
         });
     }
 
@@ -327,12 +429,18 @@ public final class DesktopServiceContext implements AutoCloseable {
             Duration bucketSize,
             int recentEventLimit) {
         ensureOpen();
-        return backgroundTaskService.submit(() -> dashboardQueryService.query(
-                configuration.monitoredDirectory(),
-                fromInclusive,
-                toExclusive,
-                bucketSize,
-                recentEventLimit));
+        return backgroundTaskService.submit(() -> {
+            ensureOpen();
+            try (BaselineRuntimeCoordinator.OperationLease ignored =
+                         baselineRuntimeCoordinator.acquireOperation()) {
+                return dashboardQueryService.query(
+                        configuration.monitoredDirectory(),
+                        fromInclusive,
+                        toExclusive,
+                        bucketSize,
+                        recentEventLimit);
+            }
+        });
     }
 
     public BackgroundTaskService.TaskHandle<EventHistoryQueryService.EventHistoryPage>
@@ -427,7 +535,10 @@ public final class DesktopServiceContext implements AutoCloseable {
         ensureOpen();
         return backgroundTaskService.submit(() -> {
             ensureOpen();
-            return loadFileScannerSnapshot();
+            try (BaselineRuntimeCoordinator.OperationLease ignored =
+                         baselineRuntimeCoordinator.acquireOperation()) {
+                return loadFileScannerSnapshot();
+            }
         });
     }
 

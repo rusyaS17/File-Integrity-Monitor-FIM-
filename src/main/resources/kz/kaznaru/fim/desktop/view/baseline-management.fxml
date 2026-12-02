@@ -32,6 +32,16 @@
                                styleClass="compact-progress"/>
             <VBox alignment="CENTER_RIGHT" spacing="8.0">
                 <HBox alignment="CENTER_RIGHT" spacing="8.0">
+                    <Button fx:id="updateBaselineButton"
+                            text="Update Trusted Baseline"
+                            onAction="#updateTrustedBaseline"
+                            visible="false" managed="false"
+                            styleClass="action-button secondary-action"/>
+                    <Button fx:id="migrateBaselineButton"
+                            text="Sign Existing Baseline"
+                            onAction="#migrateUnsignedBaseline"
+                            visible="false" managed="false"
+                            styleClass="action-button secondary-action"/>
                     <Button fx:id="createBaselineButton"
                             text="Create Initial Baseline"
                             onAction="#createInitialBaseline"
@@ -72,6 +82,10 @@
                        styleClass="panel-subtitle"/>
             </HBox>
         </HBox>
+
+        <Label fx:id="integrityInfo"
+               visible="false" managed="false"
+               wrapText="true" styleClass="baseline-integrity-warning"/>
 
         <VBox fx:id="statusDetails" spacing="22.0"
               visible="false" managed="false"

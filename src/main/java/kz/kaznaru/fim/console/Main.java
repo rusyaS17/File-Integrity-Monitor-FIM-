@@ -2,16 +2,22 @@ package kz.kaznaru.fim.console;
 
 import kz.kaznaru.fim.application.ApplicationConfiguration;
 import kz.kaznaru.fim.application.BaselineCreationService;
+import kz.kaznaru.fim.application.BaselineIntegrityGuard;
+import kz.kaznaru.fim.application.BaselineRuntimeCoordinator;
 import kz.kaznaru.fim.application.EventProcessor;
 import kz.kaznaru.fim.application.MonitoringService;
 import kz.kaznaru.fim.application.ScanPersistenceService;
 import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.core.BaselineFileTransaction;
+import kz.kaznaru.fim.core.BaselineSnapshot;
 import kz.kaznaru.fim.core.DirectoryScanner;
 import kz.kaznaru.fim.database.DatabaseManager;
+import kz.kaznaru.fim.database.EventRepository;
 import kz.kaznaru.fim.model.FileScanResult;
 import kz.kaznaru.fim.model.FileStatus;
 import kz.kaznaru.fim.model.ScanReport;
+import kz.kaznaru.fim.security.BaselineHmacService;
+import kz.kaznaru.fim.security.BaselineKeyStore;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -43,6 +49,14 @@ public class Main {
             databaseManager.initializeSchema();
             ScanPersistenceService persistenceService =
                     new ScanPersistenceService(databaseManager);
+            EventRepository eventRepository = new EventRepository(databaseManager);
+            BaselineKeyStore baselineKeyStore = BaselineKeyStore.forCurrentUser();
+            if (baselineKeyStore.keyFile().startsWith(
+                    configuration.applicationDirectory().toAbsolutePath().normalize())) {
+                throw new IOException(
+                        "Baseline HMAC key must be stored outside the application directory");
+            }
+            BaselineHmacService hmacService = new BaselineHmacService(baselineKeyStore);
             BaselineManager baselineManager = new BaselineManager();
 
             System.out.println("========================================");
@@ -52,7 +66,8 @@ public class Main {
 
             if (command.equals("init")) {
                 createInitialBaseline(
-                        configuration, baselineManager, monitoredFolder, persistenceService);
+                        configuration, baselineManager, monitoredFolder, persistenceService,
+                        hmacService);
                 System.out.println("BASELINE CREATED SUCCESSFULLY");
                 System.out.println("Files recorded: " + baselineManager.getBaselineEntries().size());
                 System.out.println("Run the application again to scan for changes.");
@@ -61,22 +76,32 @@ public class Main {
 
             if (command.equals("monitor")) {
                 monitor(monitoredFolder, baselineFile, baselineManager, persistenceService,
-                        configuration);
+                        configuration, hmacService, eventRepository);
                 return;
             }
 
-            if (!loadExistingBaseline(baselineManager, baselineFile, monitoredFolder)) {
+            if (!loadExistingBaseline(baselineManager, baselineFile, monitoredFolder,
+                    hmacService, eventRepository)) {
                 createInitialBaseline(
-                        configuration, baselineManager, monitoredFolder, persistenceService);
+                        configuration, baselineManager, monitoredFolder, persistenceService,
+                        hmacService);
                 System.out.println("No baseline was found. A new baseline has been created.");
                 System.out.println("Change or add a file in the monitored folder, then run again.");
                 return;
             }
 
-            DirectoryScanner scanner = new DirectoryScanner();
-            ScanReport report = scanner.scan(monitoredFolder,
-                    baselineManager.getBaselineEntries());
-            persistenceService.persist(monitoredFolder, report);
+            BaselineIntegrityGuard integrityGuard = new BaselineIntegrityGuard(
+                    hmacService, baselineFile, monitoredFolder, true, eventRepository);
+            BaselineRuntimeCoordinator coordinator = new BaselineRuntimeCoordinator(
+                    new BaselineSnapshot(monitoredFolder, baselineManager.getBaselineEntries()),
+                    true, integrityGuard::verifyBeforeOperation);
+            ScanReport report;
+            try (BaselineRuntimeCoordinator.OperationLease ignored =
+                         coordinator.acquireOperation()) {
+                report = new DirectoryScanner().scan(
+                        monitoredFolder, baselineManager.getBaselineEntries());
+                persistenceService.persist(monitoredFolder, report);
+            }
             printReport(report);
 
         } catch (Exception exception) {
@@ -98,8 +123,10 @@ public class Main {
             ApplicationConfiguration configuration,
             BaselineManager baselineManager,
             Path monitoredFolder,
-            ScanPersistenceService persistenceService) throws IOException, SQLException {
-        new BaselineCreationService(configuration, baselineManager).createInitialBaseline();
+            ScanPersistenceService persistenceService,
+            BaselineHmacService hmacService) throws IOException, SQLException {
+        new BaselineCreationService(configuration, baselineManager, hmacService)
+                .createInitialBaseline();
         persistInitialScan(monitoredFolder, baselineManager, persistenceService);
     }
 
@@ -122,18 +149,27 @@ public class Main {
             Path baselineFile,
             BaselineManager baselineManager,
             ScanPersistenceService persistenceService,
-            ApplicationConfiguration configuration)
+            ApplicationConfiguration configuration,
+            BaselineHmacService hmacService,
+            EventRepository eventRepository)
             throws IOException, SQLException, InterruptedException {
-        if (!loadExistingBaseline(baselineManager, baselineFile, monitoredFolder)) {
+        if (!loadExistingBaseline(baselineManager, baselineFile, monitoredFolder,
+                hmacService, eventRepository)) {
             createInitialBaseline(
-                    configuration, baselineManager, monitoredFolder, persistenceService);
+                    configuration, baselineManager, monitoredFolder, persistenceService,
+                    hmacService);
             System.out.println("No baseline was found. A new baseline has been created.");
         }
 
+        BaselineIntegrityGuard integrityGuard = new BaselineIntegrityGuard(
+                hmacService, baselineFile, monitoredFolder, true, eventRepository);
+        BaselineRuntimeCoordinator coordinator = new BaselineRuntimeCoordinator(
+                new BaselineSnapshot(monitoredFolder, baselineManager.getBaselineEntries()),
+                true, integrityGuard::verifyBeforeOperation);
         DirectoryScanner scanner = new DirectoryScanner();
         EventProcessor eventProcessor = new EventProcessor(
                 monitoredFolder,
-                baselineManager.getBaselineEntries(),
+                coordinator,
                 scanner,
                 persistenceService);
         CountDownLatch shutdownRequested = new CountDownLatch(1);
@@ -142,7 +178,8 @@ public class Main {
                 monitoredFolder,
                 eventProcessor,
                 configuration.watchDebounceDuration(),
-                configuration.reconciliationInterval())) {
+                configuration.reconciliationInterval(),
+                coordinator)) {
             monitoringService.start();
             Thread shutdownHook = new Thread(() -> {
                 monitoringService.stop();
@@ -164,14 +201,42 @@ public class Main {
     }
 
     private static boolean loadExistingBaseline(
-            BaselineManager baselineManager, Path baselineFile, Path monitoredFolder)
-            throws IOException {
-        boolean loaded = baselineManager.loadBaselineIfPresent(baselineFile, monitoredFolder);
-        if (loaded && baselineManager.wasRecoveredFromBackup()) {
-            System.out.println("WARNING: The primary baseline was invalid or missing.");
-            System.out.println("Recovered and restored a valid baseline backup.");
+            BaselineManager baselineManager,
+            Path baselineFile,
+            Path monitoredFolder,
+            BaselineHmacService hmacService,
+            EventRepository eventRepository) throws IOException, SQLException {
+        Path backupFile = baselineFile.resolveSibling(
+                baselineFile.getFileName() + BaselineManager.BACKUP_SUFFIX);
+        boolean artifactExists = Files.exists(baselineFile,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(backupFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(hmacService.signatureFile(baselineFile),
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        if (!artifactExists) {
+            return false;
         }
-        return loaded;
+
+        BaselineHmacService.Verification verification = hmacService.verify(baselineFile);
+        if (!verification.verified()) {
+            eventRepository.saveBaselineSecurityEvent(monitoredFolder.toString(),
+                    baselineFile.toAbsolutePath().normalize().toString(),
+                    "Baseline authentication failed (" + verification.state() + ")");
+            throw new IOException("Baseline is not authenticated (" + verification.state()
+                    + "). No baseline or backup files were changed. Review and migrate an "
+                    + "unsigned Baseline explicitly in Baseline Management.");
+        }
+        try {
+            baselineManager.loadBaselineBytes(
+                    verification.baselineBytes(), monitoredFolder);
+        } catch (IOException invalidFormat) {
+            eventRepository.saveBaselineSecurityEvent(monitoredFolder.toString(),
+                    baselineFile.toAbsolutePath().normalize().toString(),
+                    "Authenticated Baseline has an invalid format");
+            throw new IOException("Authenticated Baseline has an invalid format; "
+                    + "trusted scanning is blocked", invalidFormat);
+        }
+        return true;
     }
 
     private static void printReport(ScanReport report) {

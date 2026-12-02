@@ -2,6 +2,8 @@ package kz.kaznaru.fim.application;
 
 import kz.kaznaru.fim.core.BaselineManager;
 import kz.kaznaru.fim.desktop.bootstrap.DesktopServiceContext;
+import kz.kaznaru.fim.security.BaselineHmacService;
+import kz.kaznaru.fim.security.BaselineKeyStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -20,7 +22,7 @@ class BaselineStatusQueryServiceTest {
     @Test
     void reportsNotCreatedWhenNoPrimaryOrBackupExists() throws Exception {
         ApplicationConfiguration configuration = configuration();
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             BaselineStatus status = context.baselineStatus();
 
             assertFalse(status.primaryFileExists());
@@ -42,8 +44,9 @@ class BaselineStatusQueryServiceTest {
         BaselineManager manager = new BaselineManager();
         manager.createBaseline(configuration.monitoredDirectory());
         manager.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             BaselineStatus status = context.baselineStatus();
 
             assertTrue(status.primaryFileExists());
@@ -60,7 +63,7 @@ class BaselineStatusQueryServiceTest {
         ApplicationConfiguration configuration = configuration();
         createBaselineWithBackup(configuration);
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             BaselineStatus status = context.baselineStatus();
 
             assertTrue(status.primaryFileExists());
@@ -77,7 +80,7 @@ class BaselineStatusQueryServiceTest {
         createBaselineWithBackup(configuration);
         Files.writeString(configuration.baselineFile(), "invalid baseline data");
 
-        try (DesktopServiceContext context = new DesktopServiceContext(configuration)) {
+        try (DesktopServiceContext context = newContext(configuration)) {
             Path baselineFile = configuration.baselineFile();
             Path backupFile = baselineFile.resolveSibling(
                     baselineFile.getFileName() + BaselineManager.BACKUP_SUFFIX);
@@ -91,9 +94,9 @@ class BaselineStatusQueryServiceTest {
 
             assertTrue(first.primaryFileExists());
             assertTrue(first.backupFileExists());
-            assertEquals(1, first.entryCount());
-            assertTrue(first.recoveredFromBackup());
-            assertEquals(BaselineStatus.State.RECOVERED, first.state());
+            assertEquals(0, first.entryCount());
+            assertFalse(first.recoveredFromBackup());
+            assertEquals(BaselineStatus.State.INTEGRITY_ERROR, first.state());
             assertEquals(first, second);
             assertArrayEquals(baselineBytes, Files.readAllBytes(baselineFile));
             assertArrayEquals(backupBytes, Files.readAllBytes(backupFile));
@@ -112,6 +115,7 @@ class BaselineStatusQueryServiceTest {
                 configuration.monitoredDirectory().resolve("sample.txt"), "updated");
         manager.createBaseline(configuration.monitoredDirectory());
         manager.saveBaselineToFile(configuration.baselineFile());
+        hmacService().signNewBaseline(configuration.baselineFile());
     }
 
     private void createMonitoredFile(ApplicationConfiguration configuration)
@@ -123,6 +127,21 @@ class BaselineStatusQueryServiceTest {
 
     private ApplicationConfiguration configuration() {
         return ApplicationConfiguration.forDirectory(
-                temporaryDirectory, Duration.ofMillis(100), Duration.ofSeconds(5));
+                temporaryDirectory.resolve("application"),
+                Duration.ofMillis(100), Duration.ofSeconds(5));
+    }
+
+    private BaselineKeyStore keyStore() {
+        return new BaselineKeyStore(
+                temporaryDirectory.resolve("test-secrets").resolve("baseline-hmac.key"));
+    }
+
+    private BaselineHmacService hmacService() {
+        return new BaselineHmacService(keyStore());
+    }
+
+    private DesktopServiceContext newContext(ApplicationConfiguration configuration)
+            throws Exception {
+        return new DesktopServiceContext(configuration, keyStore());
     }
 }

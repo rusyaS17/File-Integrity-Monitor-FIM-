@@ -1,6 +1,5 @@
 package kz.kaznaru.fim.application;
 
-import kz.kaznaru.fim.application.BaselineRuntimeCoordinator.OperationLease;
 import kz.kaznaru.fim.database.EventRepository;
 import kz.kaznaru.fim.database.FileEventRecord;
 import kz.kaznaru.fim.model.EventType;
@@ -48,7 +47,8 @@ public final class EventHistoryQueryService {
         Objects.requireNonNull(eventTypeFilter, "eventTypeFilter");
         Optional<String> normalizedPathQuery = normalizePathQuery(filePathQuery);
 
-        try (OperationLease ignored = baselineCoordinator.acquireOperation()) {
+        try (BaselineRuntimeCoordinator.OperationLease ignored =
+                     baselineCoordinator.acquireHistoryOperation()) {
             List<FileEventRecord> fetched = eventRepository.findRecentByRoot(
                     monitoredRoot,
                     limit + 1,
